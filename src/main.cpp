@@ -29,6 +29,7 @@ extern "C" {
 #include "uf2_policy.h"
 #include "launcher_handoff_hw.h"
 #include "resident_services.h"
+#include "resident_api.h"
 
 semaphore vga_start_semaphore;
 #define DISP_WIDTH (320)
@@ -1088,12 +1089,12 @@ int main() {
 
     // Core1 has not been started yet. Probe the same service used by UF2.
     const uint32_t ints = save_and_disable_interrupts();
-    const bool flash_ready = ch_services_flash_capacity_locked() != 0;
+    const bool flash_ready = ch_resident_service_api.flash_capacity_locked() != 0;
     restore_interrupts(ints);
     ui_browser_set_storage_services(flash_ready ? CH_UI_STORAGE_FLASH : 0u);
     // PSRAM is not initialized by this launcher yet. Do not advertise it.
 
-    ch_services_input_init();
+    ch_resident_service_api.input_init();
 
     if (ch_handoff_pending() == CH_HANDOFF_FLASH) {
         const uint32_t expected_hash = watchdog_hw->scratch[2];

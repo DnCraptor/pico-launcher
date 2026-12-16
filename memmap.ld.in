@@ -52,6 +52,49 @@ SECTIONS
     ASSERT(ADDR(.resident_abi) == ORIGIN(FLASH), "resident ABI moved")
     ASSERT(SIZEOF(.resident_abi) == 24, "resident ABI size changed")
 
+    /* Read-only runtime manifest. No new RAM reservation: report the actual
+       static footprint, initialized spans, scratch and standalone stacks.
+       P2 descriptor format and address stay compatible. */
+    .resident_runtime : {
+        LONG(0x54524843) /* CHRT */
+        LONG(1)
+        LONG(108)
+        LONG(1) /* LOCAL_CRT_ONLY */
+        LONG(ORIGIN(FLASH))
+        LONG(__flash_binary_end)
+        LONG(ADDR(.resident_service_api))
+        LONG(SIZEOF(.resident_service_api))
+        LONG(ORIGIN(RAM))
+        LONG(ADDR(.heap) + SIZEOF(.heap))
+        LONG(__end__)
+        LONG(__HeapLimit)
+        LONG(__data_start__)
+        LONG(__data_end__)
+        LONG(LOADADDR(.data))
+        LONG(__bss_start__)
+        LONG(__bss_end__)
+        LONG(__scratch_x_start__)
+        LONG(__scratch_x_end__)
+        LONG(__scratch_x_source__)
+        LONG(__StackOneBottom)
+        LONG(__StackOneTop)
+        LONG(__scratch_y_start__)
+        LONG(__scratch_y_end__)
+        LONG(__scratch_y_source__)
+        LONG(__StackBottom)
+        LONG(__StackTop)
+    } > FLASH
+    .resident_service_api : {
+        KEEP(*(.ch_service_api))
+    } > FLASH
+    ASSERT(ADDR(.resident_runtime) == ORIGIN(FLASH) + 24, "resident runtime moved")
+    ASSERT(SIZEOF(.resident_runtime) == 108, "resident runtime size changed")
+    ASSERT(ADDR(.resident_service_api) == ORIGIN(FLASH) + 132, "resident service API moved")
+    ASSERT(SIZEOF(.resident_service_api) == 48, "resident service API size changed")
+    ASSERT(__scratch_x_end__ <= __StackOneBottom, "resident scratch X overlaps stack1")
+    ASSERT(__scratch_y_end__ <= __StackBottom, "resident scratch Y overlaps stack0")
+    ASSERT(ADDR(.heap) + SIZEOF(.heap) <= __HeapLimit, "resident static RAM exceeds heap limit")
+
     /* The bootrom will enter the image at the point indicated in your
        IMAGE_DEF, which is usually the reset handler of your vector table.
 
