@@ -10,7 +10,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = '''src/main.cpp src/fallback_video.cpp src/resident_services.cpp src/resident_api.cpp
+SOURCES = '''boot2/resident_reset_stub.S boot2/resident_high_vectors.S boot2/resident_high_vectors.c
+ src/main.cpp src/fallback_video.cpp src/resident_services.cpp src/resident_api.cpp
  src/ui/ui_video.c src/ui/ui_input.c src/tools/file_editor.c src/tools/file_viewer.c
  drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
  drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio
@@ -139,6 +140,20 @@ endforeach()
 if(BAD_COMMON)
     ch_launcher_add_common(invalid PROFILE m2p2 HID unknown)
 endif()
+file(WRITE "${CMAKE_BINARY_DIR}/install_test.c" "int main(void){return 0;}")
+add_executable(install_test "${CMAKE_BINARY_DIR}/install_test.c")
+if(BAD_EMBED)
+    ch_launcher_add_resident(install_resident PROFILE m2p2 VIDEO HDMI HID ON HIGH_VECTORS RESET_STUB)
+else()
+    ch_launcher_add_resident(install_resident PROFILE m2p2 VIDEO HDMI HID ON INSTALLABLE)
+    get_target_property(def install_resident COMPILE_DEFINITIONS)
+    foreach(flag CH_INSTALLABLE_RESIDENT CH_EXPERIMENTAL_HIGH_VECTORS CH_EXPERIMENTAL_PRE_CRT CH_EXPERIMENTAL_PRE_CRT_MENU)
+        if(NOT "${flag}=1" IN_LIST def)
+            message(FATAL_ERROR "Missing installable chain: ${flag}")
+        endif()
+    endforeach()
+endif()
+ch_launcher_embed_resident(install_test install_resident)
 foreach(profile m1p2 m2p2 z0p2 PCp2)
     foreach(video HDMI VGA TV TV-SOFT TFT-ST7789 TFT-ILI9341)
         if(profile STREQUAL "PCp2" AND NOT video STREQUAL "HDMI")
@@ -216,6 +231,7 @@ def main():
         launcher.mkdir(parents=True)
         shutil.copy(ROOT / 'CMakeLists.txt', launcher)
         shutil.copytree(ROOT / 'cmake', launcher / 'cmake')
+        shutil.copytree(ROOT / 'tools', launcher / 'tools')
         (launcher / 'memmap.ld.in').write_text('/* linker stub */\n')
         (launcher / 'pico_sdk_import.cmake').write_text(SDK + '\nif(NOT PICO_PLATFORM)\nset(PICO_PLATFORM rp2350-arm-s)\nendif()\n')
         for source in SOURCES:
@@ -228,6 +244,7 @@ def main():
         configure(launcher.parent, base / 'bad-profile', '-DBAD_PROFILE=ON', error='PCp2 requires HDMI')
         configure(launcher.parent, base / 'bad-hid', '-DBAD_HID=ON', error='Specify HID explicitly')
         configure(launcher.parent, base / 'bad-common', '-DBAD_COMMON=ON', error='Specify HID explicitly')
+        configure(launcher.parent, base / 'bad-embed', '-DBAD_EMBED=ON', error='Use INSTALLABLE')
         for i, (name, args) in enumerate([
             ('m2p2-uf2-launcher-HDMI-HID', []),
             ('m1p2-uf2-launcher-VGA', ['-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
@@ -237,8 +254,8 @@ def main():
             ('m2p2-uf2-launcher-TV-HID', ['-DHDMI=OFF', '-DTV=ON']),
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
-                      f'-DEXPECTED_NAME={name}', *args)
-    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, six standalone configurations, four rejection cases).')
+                      f'-DEXPECTED_NAME={name}-HIGHVEC-RESETSTUB-PRECRT-PREMENU', *args)
+    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, six standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 
 if __name__ == '__main__':

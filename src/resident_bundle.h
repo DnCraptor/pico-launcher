@@ -16,6 +16,7 @@
 #define CH_BUNDLE_HIGH_MAX (256u * 1024u)
 #define CH_BUNDLE_MAX (CH_BUNDLE_HIGH_MAX + 2u * CH_BUNDLE_SECTOR_SIZE)
 #define CH_BUNDLE_HID 1u
+#define CH_BUNDLE_INSTALLABLE 1u /* word 14, formerly reserved zero */
 
 enum { CH_BUNDLE_M1P2 = 1, CH_BUNDLE_M2P2, CH_BUNDLE_Z0P2, CH_BUNDLE_PCP2 };
 enum { CH_BUNDLE_HDMI = 1, CH_BUNDLE_VGA, CH_BUNDLE_TV,
@@ -25,7 +26,7 @@ typedef struct ch_bundle_view {
     const uint8_t *high_data, *boot_template;
     uint32_t high_size, boot_size, total_size;
     uint32_t profile, video, flags, flash_kib;
-    uint32_t initial_msp, reset;
+    uint32_t initial_msp, reset, activation;
 } ch_bundle_view_t;
 
 #ifdef __cplusplus
@@ -63,7 +64,7 @@ static inline int ch_bundle_validate(const uint8_t *p, size_t available,
         ch_bundle_le32(p + 4) != CH_BUNDLE_VERSION ||
         ch_bundle_le32(p + 8) != CH_BUNDLE_HEADER_SIZE ||
         ch_bundle_le32(p + 16) != CH_RESIDENT_ABI_ADDRESS ||
-        ch_bundle_le32(p + 56) != 0 ||
+        ch_bundle_le32(p + 56) > CH_BUNDLE_INSTALLABLE ||
         ch_bundle_crc32(p, 60) != ch_bundle_le32(p + 60)) return 0;
     const uint32_t total = ch_bundle_le32(p + 12), high = ch_bundle_le32(p + 20);
     const uint32_t boot_off = ch_bundle_le32(p + 28), boot = ch_bundle_le32(p + 32);
@@ -96,7 +97,7 @@ static inline int ch_bundle_validate(const uint8_t *p, size_t available,
         ch_bundle_le32(image + 40) != CH_RESIDENT_ABI_ADDRESS ||
         ch_bundle_le32(image + 44) != CH_RESIDENT_ABI_ADDRESS + high) return 0;
     ch_bundle_view_t view = {image, header, high, boot, total,
-                            profile, video, flags, kib, msp, reset};
+                            profile, video, flags, kib, msp, reset, ch_bundle_le32(p + 56)};
     *out = view;
     return 1;
 }

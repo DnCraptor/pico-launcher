@@ -13,6 +13,11 @@
 .type ch_resident_reset_stub, %function
 .thumb_func
 ch_resident_reset_stub:
+#if CH_INSTALLABLE_RESIDENT
+    /* The packer admits only this explicit, independently bootable variant. */
+    .global ch_resident_installable
+ch_resident_installable:
+#endif
 #if CH_EXPERIMENTAL_PRE_CRT
     /* Only core0 and ordinary watchdog timeout. PRE_CRT_MENU optionally
      * handles a validated ENTER_MENU; other commands and legacy images
@@ -160,6 +165,16 @@ ch_resident_reset_stub:
 #endif
 .Lsdk_reset:
     ldr r0, =__vectors
+#if CH_INSTALLABLE_RESIDENT
+    /* Installed low vectors are the application's, not ours. The SDK reset
+     * handler assumes VTOR/MSP were already set by the bootrom, and only
+     * later installs the RAM vectors. Select the resident's high SDK table
+     * before any CRT work. Activation requires identical initial MSPs. */
+    ldr r1, =(PPB_BASE + M33_VTOR_OFFSET)
+    str r0, [r1]
+    dsb
+    isb
+#endif
     ldr r0, [r0, #4]
     bx r0
 .size ch_resident_reset_stub, . - ch_resident_reset_stub

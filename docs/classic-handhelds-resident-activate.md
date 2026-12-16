@@ -1,0 +1,110 @@
+# P2.3c.4: explicit Resident boot activation (RP2350 ARM secure)
+
+This is a separate, opt-in application operation. It does not enable an
+installer from either a constructor or the standalone launcher's main().
+The current HIGHVEC/RESETSTUB/PRECRT/PREMENU standalone defaults are unchanged.
+No application (emulator, MOS or Kickstarter) is integrated by this patch.
+
+## Bundle / build contract
+
+Use the existing parent builders, but explicitly select the activation variant:
+
+```cmake
+ch_launcher_add_resident(gb_resident PROFILE m2p2 VIDEO HDMI HID ON
+                         FLASH_KIB 4096 INSTALLABLE)
+ch_launcher_embed_resident(gameboy gb_resident)
+```
+
+INSTALLABLE selects HIGH_VECTORS, RESET_STUB, PRE_CRT, PRE_CRT_MENU together
+and enables a high VTOR switch in the SDK-reset fallback before the resident
+CRT starts. This is needed because the installed low IRQ vectors are those
+of the application. Initial MSP must match the application's initial MSP.
+The early-app paths still use the archived application's MSP/reset and low
+VTOR. The boot template itself is **never** written to sector zero.
+
+The packer verifies the activation stub symbol and the high SDK/IRQ vectors.
+Header word 14 is now 1 for this variant, 0 for the original stage-only
+bundle; CRC includes this word. Existing stage-only bundles remain readable.
+Standalone RESET_STUB experiments not built with INSTALLABLE still cannot be
+embedded. The post-link check also requires the application's SDK 2.2.0
+ordinary unsigned ARM secure vector boot, matching MSP, SDK IMAGE_DEF in
+the first 512 bytes, and the simple linked end block beyond the bundle.
+Explicit entry/VTOR, signed/hashed/load-map, TBYB and custom image formats
+are not supported. Activation repeats the boot metadata, initial MSP and bundle integrity checks
+against actual flash before staging; CRC is integrity, not authentication.
+
+## Startup integration
+
+Only call from the application's initialized CRT on core0 before core1,
+DMA, video, USB, SD, PSRAM or other XIP users start. A positively established
+DIRECT/RESIDENT/MOS/KICKSTARTER owner, the original application Thumb reset
+address, and resolved hardware IDs must be supplied by the application.
+Never infer DIRECT solely from high flash magic or a return value. There
+is still no generic MOS/Kickstarter owner detector.
+
+```c
+#include "resident_activate_hw.h"
+// Supply storage from an already available 4 KiB internal SRAM buffer.
+// Do not allocate 4 KiB on the default SDK stack or place it in PSRAM.
+ch_install_result_t result = ch_resident_activate_embedded(
+    confirmed_owner, original_app_reset_thumb, profile, video, flags,
+    sector_words);
+if (ch_install_can_reclaim(result)) {
+    // Only now may the caller reclaim its exact low bundle interval,
+    // subject to its own cartridge storage/OS policy.
+}
+```
+
+No permanent buffer is added to Resident or Common. The supplied buffer is
+used only in the direct installation operation and must be writable,
+word-aligned, exclusive internal SRAM for that entire call. A successful
+direct hardware call triggers a watchdog reset and does not return.
+The portable test API returns ACTIVATED instead; this is **not** reclaimable.
+On the next boot the application must positively establish RESIDENT
+ownership and check ACTIVE again. The active check compares the complete
+low sector to the original archive except Reset and the archive marker;
+the bundle is not read, as it may already hold cartridge data.
+UNKNOWN is denied; MOS/Kickstarter never access high flash or JEDEC.
+There is no automatic Resident update when an existing Resident owns boot.
+
+## Commit order and recovery
+
+1. Validate ordinary direct vectors, both boot metadata blocks, installation
+   tag, matching MSP, physical capacity, bundle/profile/CRC, and aliases.
+2. Stage and verify the entire high image with the existing installer.
+3. Archive the original first sector at canonical physical ZERO_BLOCK,
+   with the established normal archive marker at its final word. Verify
+   the complete sector through both aliases. An archive failure leaves
+   the low boot sector unchanged; direct installation can be retried.
+4. Restore the original final word in the SRAM copy and change **only**
+   the reset vector at offset 4 to the bundled Resident reset stub.
+   Erase/program sector zero as a single RAM-resident bridge; verify the
+   full 4 KiB. SDK flash routines execute in RAM. On a failed low-sector
+   readback, the bridge invokes ROM BOOTSEL recovery without returning to
+   potentially damaged XIP code.
+5. Cancel known stale CHL2 scratch state, clear UI magic, set the normal
+   one-shot boot magic and request a normal watchdog reset. An unrelated
+   scratch protocol causes denial before writing flash.
+
+This cannot make sector-zero erase atomic across power loss. Power loss
+while sector zero is being rewritten can require a USB BOOTSEL reflash.
+The archive is committed first but is not a bootrom recovery partition.
+No automatic inverse migration or power-fail atomicity is claimed. Keep
+the original UF2 and use a test device for the first activation UAT.
+
+## Verification
+
+Host tests exercise 1/2/4/8/16 MiB capacities, stage interruptions, archive
+and boot-sector failures, physical/logical alias mismatches, unsupported
+metadata, mismatched MSP, active readback, and external/unknown ownership.
+A real SDK 2.2.0 / GNU Arm 13.3.1 M2P2 HDMI/HID resident and SDK app were
+cross-linked and packed (without picotool). The RAM bridge and SDK flash
+function placement and high-vector fallback were inspected in the ELF.
+The standalone M2P2 HDMI/HID low boot and complete high load image were
+byte-for-byte identical to the baseline 65544edb build with the same SDK,
+toolchain and configuration.
+The real linked app bytes also passed the portable activation and subsequent
+ACTIVE check with a reclaimed bundle, using a 4 MiB host flash model.
+Physical activation/boot recovery requires hardware UAT with the first
+integrated application; a working standalone launcher alone does not prove
+the new activation path.

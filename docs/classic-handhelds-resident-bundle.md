@@ -69,7 +69,13 @@ boot template, and 0xff padding to a sector boundary.
 | 4–6 | high destination 0x10FC0000, high image size, high image CRC |
 | 7–9 | boot-template offset, boot-template size, boot-template CRC |
 | 10–13 | board profile ID, video ID, HID flag, configured physical Flash KiB |
-| 14–15 | reserved zero, CRC of first 60 header bytes |
+| 14–15 | activation tag (0 = stage only; 1 = INSTALLABLE), CRC of first 60 header bytes |
+
+The default bundle is still stage-only. P2.3c.4 introduces the explicit
+`INSTALLABLE` resident option and tag 1; see
+[classic-handhelds-resident-activate.md](classic-handhelds-resident-activate.md).
+Older readers that required reserved word 14 to be zero will reject this new
+variant, rather than interpreting it as a stage-only image.
 
 The high image includes the resident descriptors, code, constants and load
 images of initialized SRAM/Scratch. Gaps are 0xff. It does not include the

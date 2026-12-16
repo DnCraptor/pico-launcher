@@ -31,7 +31,9 @@ typedef enum ch_install_result {
     CH_INSTALL_ACTIVE,          /* compatible existing boot owner; no writes */
     CH_INSTALL_STAGED,          /* high image verified; NOT activated */
     CH_INSTALL_INVALID,         /* invalid geometry, layout, image, or owner */
-    CH_INSTALL_IO_ERROR         /* high write/readback failure; NOT activated */
+    CH_INSTALL_IO_ERROR,        /* staging/archive write failure; low boot unchanged */
+    CH_INSTALL_ACTIVATED,       /* low hook verified; reboot required, NOT reclaimable */
+    CH_INSTALL_BOOT_ERROR       /* sector zero write attempted, recovery required */
 } ch_install_result_t;
 
 typedef struct ch_install_request {
@@ -57,7 +59,7 @@ typedef struct ch_install_io {
 } ch_install_io_t;
 
 /* Only the positively identified external/active cases may drop the bundle.
- * STAGED must keep it: activation and the final boot-owner check are later.
+ * STAGED and ACTIVATED must keep it until a confirmed subsequent RESIDENT boot.
  * The app still owns all ROM placement and must protect other live sectors. */
 static inline bool ch_install_can_reclaim(ch_install_result_t result) {
     return result == CH_INSTALL_EXTERNAL || result == CH_INSTALL_ACTIVE;
@@ -100,7 +102,9 @@ static inline bool ch_install_active_valid(const ch_install_request_t *r,
     memcpy(&abi, high, sizeof(abi));
     return ch_resident_abi_matches(&abi, ch_bundle_le32(vector + 4)) &&
            ch_bundle_le32(archive + CH_BUNDLE_SECTOR_SIZE - 4u) == CH_INSTALL_ARCHIVE_MAGIC &&
-           ch_install_direct_vector_valid(archive, r->app_reset, r->bundle_start);
+           ch_install_direct_vector_valid(archive, r->app_reset, r->bundle_start) &&
+           !memcmp(vector, archive, 4u) &&
+           !memcmp(vector + 8u, archive + 8u, CH_BUNDLE_SECTOR_SIZE - 12u);
 }
 
 static inline uint8_t ch_install_expected(const ch_bundle_view_t *view, uint32_t n) {
@@ -130,7 +134,7 @@ static inline ch_install_result_t ch_install_stage(const ch_install_request_t *r
         r->image_end > CH_INSTALL_XIP_BASE + r->flash_bytes - CH_INSTALL_RESERVED)
         return CH_INSTALL_INVALID;
 
-    const uint8_t *vector = io->read(io->context, 0, 8u);
+    const uint8_t *vector = io->read(io->context, 0, r->owner == CH_INSTALL_RESIDENT ? CH_BUNDLE_SECTOR_SIZE : 8u);
     if (r->owner == CH_INSTALL_RESIDENT)
         return ch_install_active_valid(r, io, vector) ? CH_INSTALL_ACTIVE : CH_INSTALL_INVALID;
     if (!io->erase || !io->program ||

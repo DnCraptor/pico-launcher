@@ -11,6 +11,7 @@ END = 0x11000000
 ZERO = HIGH - 4096
 SECTOR = 4096
 MAGIC = 0x49424843  # CHBI
+INSTALLABLE = 1  # header word 14, formerly reserved zero
 HEADER = struct.Struct('<16I')
 PROFILES = {'m1p2': 1, 'm2p2': 2, 'z0p2': 3, 'PCp2': 4}
 VIDEOS = {'HDMI': 1, 'VGA': 2, 'TV': 3, 'TV-SOFT': 4, 'TFT-ST7789': 5, 'TFT-ILI9341': 6}
@@ -143,7 +144,25 @@ def extract(data):
     return bytes(high), boot
 
 
-def pack(data, profile, video, hid, flash_kib):
+def validate_installable_resident(data, high, boot):
+    syms = Elf(data).symbols()
+    msp, reset = struct.unpack_from('<2I', boot)
+    text_start, text_end = struct.unpack_from('<2I', high, 16)
+    stub = syms.get('ch_resident_reset_stub', 0)
+    marker = syms.get('ch_resident_installable', 0)
+    vectors = syms.get('__vectors', 0)
+    irq = syms.get('ch_resident_irq_vectors', 0)
+    if (stub != reset or (marker & ~1) != (reset & ~1) or
+            syms.get('__StackTop') != msp or
+            not text_start <= vectors <= text_end - 8 or vectors % 512 or
+            not HIGH <= irq <= HIGH + len(high) - 8 or irq % 512):
+        raise ValueError('INSTALLABLE requires the resident reset stub and high vector tables')
+    sdk_msp, sdk_reset = struct.unpack_from('<2I', high, vectors - HIGH)
+    if sdk_msp != msp or not (sdk_reset & 1 and text_start <= (sdk_reset & ~1) < text_end):
+        raise ValueError('invalid resident SDK vector table')
+
+
+def pack(data, profile, video, hid, flash_kib, installable=False):
     if profile not in PROFILES or video not in VIDEOS or hid not in (0, 1):
         raise ValueError('invalid hardware profile')
     if profile == 'PCp2' and video != 'HDMI':
@@ -151,10 +170,13 @@ def pack(data, profile, video, hid, flash_kib):
     if flash_kib not in (1024, 2048, 4096, 8192, 16384):
         raise ValueError('unsupported physical flash capacity')
     high, boot = extract(data)
+    if installable:
+        validate_installable_resident(data, high, boot)
     boot_off = align(HEADER.size + len(high), 4)
     total = align(boot_off + len(boot))
     prefix = struct.pack('<15I', MAGIC, 1, HEADER.size, total, HIGH, len(high), crc(high),
-                         boot_off, len(boot), crc(boot), PROFILES[profile], VIDEOS[video], hid, flash_kib, 0)
+                         boot_off, len(boot), crc(boot), PROFILES[profile], VIDEOS[video], hid, flash_kib,
+                         INSTALLABLE if installable else 0)
     result = prefix + struct.pack('<I', crc(prefix)) + high
     result += b'\xff' * (boot_off - len(result)) + boot
     return result + b'\xff' * (total - len(result))
@@ -165,7 +187,7 @@ def parse_bundle(bundle):
         raise ValueError('truncated bundle')
     f = HEADER.unpack_from(bundle)
     if (f[:4] != (MAGIC, 1, HEADER.size, len(bundle)) or len(bundle) % SECTOR or
-            f[4] != HIGH or f[14] or crc(bundle[:60]) != f[15]):
+            f[4] != HIGH or f[14] not in (0, INSTALLABLE) or crc(bundle[:60]) != f[15]):
         raise ValueError('invalid bundle header')
     high_size, boot_off, boot_size = f[5], f[7], f[8]
     if (not 132 <= high_size <= END - HIGH or not 8 <= boot_size <= SECTOR or
@@ -180,6 +202,43 @@ def parse_bundle(bundle):
         raise ValueError('bundle payload CRC mismatch')
     validate_images(high, boot)
     return f
+
+
+def validate_installable_app(sections, syms, bundle, fields, start, stop):
+    # Reconstruct the actual first sector as flashed, including erased gaps.
+    low = bytearray(b'\xff' * SECTOR)
+    for _, _, addr, payload in sections:
+        if XIP <= addr < XIP + SECTOR:
+            n = min(len(payload), XIP + SECTOR - addr)
+            low[addr-XIP:addr-XIP+n] = payload[:n]
+    msp, reset = struct.unpack_from('<2I', low)
+    resident_msp = struct.unpack_from('<I', bundle, fields[7])[0]
+    if (syms.get('__vectors') != XIP or syms.get('_reset_handler') != reset or
+            msp != resident_msp or not reset & 1 or not XIP <= (reset & ~1) < start):
+        raise ValueError('INSTALLABLE requires the application SDK low vector boot and matching MSP')
+    # Same deliberately narrow SDK IMAGE_DEF contract as resident_activate.h.
+    at = next((i for i in range(8, 512, 4)
+               if struct.unpack_from('<I', low, i)[0] == 0xffffded3), None)
+    if at is None or syms.get('embedded_block') != XIP+at:
+        raise ValueError('missing standard SDK application IMAGE_DEF')
+    if struct.unpack_from('<I', low, at+4)[0] != 0x10210142:
+        raise ValueError('not a standard RP2350 ARM secure IMAGE_DEF')
+    p, items = at+8, 1
+    if struct.unpack_from('<I', low, p)[0] == 0x00000248:
+        p, items = p+8, items+2
+    if p > SECTOR-12:
+        raise ValueError('truncated application IMAGE_DEF')
+    last, delta, marker = struct.unpack_from('<3I', low, p)
+    end = XIP + at + delta
+    if (last != (items << 8 | 0xff) or marker != 0xab123579 or delta % 4 or
+            not stop <= end <= syms.get('__flash_binary_end', 0)-20 or
+            syms.get('embedded_end_block') != end):
+        raise ValueError('application IMAGE_DEF has unsupported items or end block')
+    tail = next((payload[end-addr:end-addr+20] for _, _, addr, payload in sections
+                 if addr <= end and end+20 <= addr+len(payload)), b'')
+    if tail != struct.pack('<5I', 0xffffded3, 0x000001fe, 0x000001ff,
+                            (XIP+at-end) & 0xffffffff, 0xab123579):
+        raise ValueError('application must have an unsigned SDK end block')
 
 
 def verify(app_data, bundle):
@@ -207,6 +266,8 @@ def verify(app_data, bundle):
             raise ValueError(f'{name}: application load outside allowed low flash')
         if end > start and not (name == '.flash_end' and lma >= stop):
             raise ValueError(f'{name}: permanent data must precede the reclaimable bundle')
+    if fields[14] == INSTALLABLE:
+        validate_installable_app(sections, syms, bundle, fields, start, stop)
     return start, stop
 
 
@@ -221,13 +282,14 @@ def main():
     p.add_argument('--video', choices=VIDEOS, required=True)
     p.add_argument('--hid', choices=(0, 1), type=int, required=True)
     p.add_argument('--flash-kib', type=int, required=True)
+    p.add_argument('--installable', action='store_true')
     v = sub.add_parser('verify')
     v.add_argument('--elf', type=Path, required=True)
     v.add_argument('--bundle', type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == 'pack':
-            blob = pack(args.elf.read_bytes(), args.profile, args.video, args.hid, args.flash_kib)
+            blob = pack(args.elf.read_bytes(), args.profile, args.video, args.hid, args.flash_kib, args.installable)
             path = args.bundle.resolve().as_posix()
             if any(c in path for c in '\n\r"'):
                 raise ValueError('unsupported output path')

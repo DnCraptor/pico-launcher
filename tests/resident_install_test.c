@@ -1,4 +1,4 @@
-#include "resident_install.h"
+#include "resident_activate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +34,8 @@ static void make_bundle(uint8_t *p, uint32_t kib) {
 typedef struct mock {
     uint8_t *flash;
     uint32_t size, reads, writes, erases, fail_at;
-    bool bad_alias, corrupt_program;
+    bool bad_alias, corrupt_program, bad_zero_alias;
+    uint32_t replaces, replace_fail, corrupt_replace;
     uint8_t mismapped[4096];
 } mock;
 
@@ -42,6 +43,9 @@ static const uint8_t *rd(void *ctx, uint32_t off, size_t n) {
     mock *m = ctx; ++m->reads;
     assert(off <= CH_INSTALL_XIP_SIZE && n <= CH_INSTALL_XIP_SIZE - off);
     if (m->bad_alias && off >= CH_INSTALL_HIGH_OFFSET) { assert(n <= sizeof(m->mismapped)); return m->mismapped; }
+    if (m->bad_zero_alias && off == CH_INSTALL_ZERO_OFFSET) {
+        assert(n <= sizeof(m->mismapped)); return m->mismapped;
+    }
     off %= m->size;
     assert(n <= m->size - off);
     return m->flash + off;
@@ -74,7 +78,8 @@ static bool pg(void *ctx, uint32_t off, const uint8_t *page) {
 static void prepare(mock *m, uint32_t size) {
     m->size=size;
     m->reads=m->writes=m->erases=m->fail_at=0;
-    m->bad_alias=m->corrupt_program=false;
+    m->bad_alias=m->corrupt_program=m->bad_zero_alias=false;
+    m->replaces=m->replace_fail=m->corrupt_replace=0;
     memset(m->flash, 0xa5, size);
     memset(m->mismapped, 0x77, sizeof(m->mismapped));
     word(m->flash, 0x20082000u); word(m->flash+4, APP_RST);
@@ -126,8 +131,135 @@ static void check_capacity(uint32_t size) {
     free(m.flash);
 }
 
+static bool replace_sector(void *ctx, uint32_t off, const uint8_t *sector) {
+    mock *m = ctx;
+    assert(off == 0 || off == m->size-CH_INSTALL_RESERVED);
+    assert(!(off & 4095u) && !((uintptr_t)sector & 3u));
+    assert((uintptr_t)sector < (uintptr_t)m->flash ||
+           (uintptr_t)sector >= (uintptr_t)m->flash + m->size);
+    // The high resident was completely staged before any archive/low write.
+    assert(!memcmp(m->flash+m->size-CH_BUNDLE_HIGH_MAX, m->flash+APP_OFF+64, HIGH_N));
+    if (off == 0) {
+        assert(ch_bundle_le32(m->flash+m->size-CH_INSTALL_RESERVED+4092) == CH_INSTALL_ARCHIVE_MAGIC);
+        assert(ch_bundle_le32(m->flash+m->size-CH_INSTALL_RESERVED+4) == APP_RST);
+    }
+    ++m->replaces;
+    memset(m->flash+off, 0xff, 4096);
+    if (m->replace_fail == m->replaces) {
+        memcpy(m->flash+off, sector, 127);
+        return false;
+    }
+    memcpy(m->flash+off, sector, 4096);
+    if (m->corrupt_replace == m->replaces) m->flash[off+1024] ^= 1u;
+    return true;
+}
+
+static void activation_prepare(mock *m, bool version) {
+    prepare(m, m->size);
+    uint8_t *bundle=m->flash+APP_OFF;
+    word(bundle+56,CH_BUNDLE_INSTALLABLE);
+    word(bundle+60,ch_bundle_crc32(bundle,60));
+    const uint32_t at=0x138, end=APP_OFF+BUNDLE_N;
+    uint8_t *image=m->flash+at, *tail=m->flash+end;
+    word(image,0xffffded3u); word(image+4,0x10210142u);
+    unsigned n=8;
+    if (version) { word(image+n,0x248u); word(image+n+4,0x00010002u); n+=8; }
+    word(image+n,version?0x3ffu:0x1ffu);
+    word(image+n+4,end-at); word(image+n+8,0xab123579u);
+    word(tail,0xffffded3u); word(tail+4,0x1feu); word(tail+8,0x1ffu);
+    word(tail+12,at-end); word(tail+16,0xab123579u);
+}
+
+static void check_activation(uint32_t size) {
+    mock m={0}; m.flash=malloc(size); assert(m.flash); m.size=size;
+    const ch_install_io_t io={&m,rd,er,pg};
+    ch_install_request_t r={CH_INSTALL_DIRECT,size,CH_INSTALL_XIP_BASE+APP_OFF,
+        CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N,CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N+256,
+        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID};
+    uint32_t scratch[1024];
+    uint8_t original[4096];
+    activation_prepare(&m, size == (2u<<20));
+    memcpy(original,m.flash,4096);
+    const uint32_t rest=ch_bundle_crc32(m.flash+4096,size-CH_INSTALL_RESERVED-4096);
+    assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_ACTIVATED);
+    assert(m.replaces==2 && !ch_install_can_reclaim(CH_INSTALL_ACTIVATED));
+    assert(ch_bundle_le32(m.flash+4)==CH_RESIDENT_ABI_ADDRESS+229u);
+    assert(!memcmp(original,m.flash,4) && !memcmp(original+8,m.flash+8,4088));
+    assert(ch_bundle_crc32(m.flash+4096,size-CH_INSTALL_RESERVED-4096)==rest);
+    const uint8_t *archive=m.flash+size-CH_INSTALL_RESERVED;
+    assert(!memcmp(original,archive,4092) && ch_bundle_le32(archive+4092)==CH_INSTALL_ARCHIVE_MAGIC);
+    const uint32_t writes=m.writes;
+    assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_INVALID);
+    assert(m.writes==writes && m.replaces==2); // stale DIRECT cannot re-activate
+    r.owner=CH_INSTALL_RESIDENT;
+    memset(m.flash+APP_OFF,0,BUNDLE_N);
+    assert(ch_install_activate(&r,&io,NULL,NULL)==CH_INSTALL_ACTIVE);
+    assert(m.writes==writes && m.replaces==2);
+    m.flash[128]^=1;
+    assert(ch_install_activate(&r,&io,NULL,NULL)==CH_INSTALL_INVALID);
+    r.owner=CH_INSTALL_DIRECT;
+
+    activation_prepare(&m,false); memcpy(original,m.flash,4096); m.fail_at=1;
+    assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_IO_ERROR);
+    assert(!m.replaces && !memcmp(original,m.flash,4096));
+
+    // Before low commit every failure leaves the old application bootable.
+    for (unsigned fail=1;fail<=2;++fail) {
+        activation_prepare(&m,false); memcpy(original,m.flash,4096);
+        m.replace_fail=fail;
+        const ch_install_result_t got=ch_install_activate(&r,&io,replace_sector,scratch);
+        assert(got==(fail==1?CH_INSTALL_IO_ERROR:CH_INSTALL_BOOT_ERROR));
+        assert(!ch_install_can_reclaim(got));
+        if (fail==1) {
+            assert(!memcmp(original,m.flash,4096));
+            assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_ACTIVATED);
+        } else {
+            assert(!memcmp(original,m.flash+size-CH_INSTALL_RESERVED,4092));
+        }
+    }
+    for (unsigned fail=1;fail<=2;++fail) {
+        activation_prepare(&m,false); m.corrupt_replace=fail;
+        assert(ch_install_activate(&r,&io,replace_sector,scratch)==
+               (fail==1?CH_INSTALL_IO_ERROR:CH_INSTALL_BOOT_ERROR));
+    }
+    if (size < CH_INSTALL_XIP_SIZE) { // physical and logical addresses differ
+        activation_prepare(&m,false); m.bad_zero_alias=true;
+        assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_INVALID && !m.writes && !m.replaces);
+        activation_prepare(&m,false); m.bad_alias=true;
+        assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_INVALID && !m.writes && !m.replaces);
+    }
+
+    // Reject stage-only payloads, dissimilar MSP and nonstandard boot metadata.
+    for (unsigned variant=0;variant<7;++variant) {
+        activation_prepare(&m,false);
+        uint8_t *bundle=m.flash+APP_OFF;
+        switch (variant) {
+        case 0: word(bundle+56,0); word(bundle+60,ch_bundle_crc32(bundle,60)); break;
+        case 1: word(m.flash,0x20081000); break;
+        case 2: word(m.flash+0x140,0x00000344); break; // explicit entry
+        case 3: word(m.flash+0x140,0x00000203); break; // explicit vector table
+        case 4: word(m.flash+APP_OFF+BUNDLE_N+4,0x00000147); break; // hash
+        case 5: word(m.flash+0x144,0xfffffffc); break; // wrapped end
+        case 6: word(m.flash+0x100,0xffffded3); break; // earlier malformed marker
+        }
+        assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_INVALID);
+        assert(!m.writes && !m.replaces);
+    }
+    activation_prepare(&m,false);
+    r.owner=CH_INSTALL_MOS;
+    assert(ch_install_activate(&r,&io,NULL,NULL)==CH_INSTALL_EXTERNAL && !m.reads && !m.writes);
+    r.owner=CH_INSTALL_KICKSTARTER;
+    assert(ch_install_activate(&r,&io,NULL,NULL)==CH_INSTALL_EXTERNAL && !m.reads && !m.writes);
+    r.owner=CH_INSTALL_UNKNOWN;
+    assert(ch_install_activate(&r,&io,NULL,NULL)==CH_INSTALL_DENIED && !m.reads && !m.writes);
+    free(m.flash);
+}
+
 int main(void) {
-    for(uint32_t size=1u<<20;size<=16u<<20;size*=2) check_capacity(size);
+    for(uint32_t size=1u<<20;size<=16u<<20;size*=2) {
+        check_capacity(size);
+        check_activation(size);
+    }
     mock m={0}; m.flash=malloc(2u<<20); assert(m.flash);
     prepare(&m,2u<<20);
     ch_install_io_t io={&m,rd,er,pg};
@@ -160,5 +292,5 @@ int main(void) {
     r.image_end=r.bundle_end+256; m.flash[APP_OFF+64]^=1;
     assert(ch_install_stage(&r,&io)==CH_INSTALL_INVALID && !m.writes);
     free(m.flash);
-    printf("resident install: five capacities; %u interruption points; owner, CRC, geometry and alias checks passed\n",writes);
+    printf("resident install: five capacities; %u interruption points; activation/owner, CRC, geometry and alias checks passed\n",writes);
 }

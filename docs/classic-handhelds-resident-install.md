@@ -2,8 +2,8 @@
 
 The low embedded bundle is compiled from the launcher submodule in the same
 CMake build (P2.3a). This phase provides an explicit, opt-in installation API;
-no constructor or existing launcher boot path calls it. The app integrations
-and the boot-activation phase are not part of this patch.
+no constructor or existing launcher boot path calls it. The app integrations are separate. For the subsequent explicit P2.3c.4
+activation API, see [classic-handhelds-resident-activate.md](classic-handhelds-resident-activate.md).
 
 ## Ownership and result
 
@@ -80,11 +80,11 @@ low bundle. Neither the first application sector nor ZERO_BLOCK is modified.
 The high image and boot template are not executed by this patch. The existing
 P2 reset hook changes the reset entry while leaving the application vectors
 in the first sector; blindly copying the bundled boot template or entering
-Resident from a live Common CRT would be incorrect. A separate activation
-step must establish the resident vector table, MSP, reset/IRQ ownership,
-archive and transition/recovery protocol before permitting reclamation. This
-patch does not make activation power-loss safe; it only protects the existing
-boot path during high-image staging. No automatic installation is enabled.
+Resident from a live Common CRT would be incorrect. The separate P2.3c.4 activation API establishes the resident vector table,
+MSP, reset/IRQ ownership, archive and transition/recovery contract before
+permitting reclamation after a subsequent verified boot. Staging itself
+still protects the existing boot path and performs no activation. No
+automatic installation is enabled.
 
 Use `ch_install_can_reclaim()` only on a result for the current boot, and only
 reuse the precise linker bundle range, after applying the emulator's own ROM
