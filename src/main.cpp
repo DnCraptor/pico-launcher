@@ -389,6 +389,7 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
 // From here on, UI code uses the active text surface, not driver constants.
 #include "ui/ui_video_surface.h"
 #include "ui/directory_window.h"
+#include "ui/ui_browser_chrome.h"
 
 bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     draw_text("[ Loading... ]", 1, 0, 10, 1);
@@ -466,7 +467,7 @@ static bool build_path(char *destination, size_t destination_size,
 
 static void draw_filebrowser_chrome(const char *basepath, char *title, size_t title_size) {
     snprintf(title, title_size, "SD:\\%s", basepath);
-    ui_draw_box(title, 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS - 1);
+    ui_browser_draw_header(title);
 
     static const ui_footer_item_t footer_left[] = {
         {"Enter/START", "Run "},
@@ -479,10 +480,10 @@ static void draw_filebrowser_chrome(const char *basepath, char *title, size_t ti
     static const ui_footer_item_t footer_right[] = {
         {"F10/A", "USB"},
     };
-    ui_footer_draw(footer_left, sizeof(footer_left) / sizeof(footer_left[0]),
+    ui_browser_draw_footer(footer_left, sizeof(footer_left) / sizeof(footer_left[0]),
                    footer_right, sizeof(footer_right) / sizeof(footer_right[0]));
 #else
-    ui_footer_draw(footer_left, sizeof(footer_left) / sizeof(footer_left[0]), NULL, 0);
+    ui_browser_draw_footer(footer_left, sizeof(footer_left) / sizeof(footer_left[0]), NULL, 0);
 #endif
 }
 
@@ -509,6 +510,7 @@ static void browser_help(void) {
         "Browser",
         "Enter/START  Open dir, run UF2, or view file",
         "F1           Help",
+        "Tab          More footer shortcuts",
         "F3           View selected file",
         "F4           Edit selected file",
         "F8/Delete    Delete file or directory tree",
@@ -712,12 +714,15 @@ void __not_in_flash_func(filebrowser)() {
             bool view_requested = false;
             bool edit_requested = false;
             bool delete_requested = false;
+            bool footer_requested = false;
             ui_key_event_t ui_event;
             while (ui_input_poll(&ui_event)) {
                 if (ui_event.type != UI_KEY_PRESS)
                     continue;
                 if (ui_event.scancode == 0x003B)
                     help_requested = true;
+                else if (ui_event.scancode == 0x000F)
+                    footer_requested = true;
                 else if (ui_event.scancode == 0x003D)
                     view_requested = true;
                 else if (ui_event.scancode == 0x003E)
@@ -726,6 +731,9 @@ void __not_in_flash_func(filebrowser)() {
                          ui_event.scancode == 0x0053 || ui_event.scancode == 0xE053)
                     delete_requested = true;
             }
+
+            if (footer_requested && ui_browser_footer_next())
+                draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
 
             if (help_requested) {
                 browser_help();
@@ -1097,6 +1105,13 @@ static bool read_flash_request(char path[256], uint32_t expected_hash) {
 
 int main() {
     set_sys_clock_khz(252 * KHZ, 0);
+
+    // Core1 has not been started yet. Probe the same service used by UF2.
+    const uint32_t ints = save_and_disable_interrupts();
+    const bool flash_ready = read_flash_capacity() != 0;
+    restore_interrupts(ints);
+    ui_browser_set_storage_services(flash_ready ? CH_UI_STORAGE_FLASH : 0u);
+    // PSRAM is not initialized by this launcher yet. Do not advertise it.
 
     keyboard_init();
     //keyboard_send(0xFF);
