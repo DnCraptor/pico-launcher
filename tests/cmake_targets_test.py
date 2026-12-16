@@ -143,7 +143,7 @@ endif()
 file(WRITE "${CMAKE_BINARY_DIR}/install_test.c" "int main(void){return 0;}")
 add_executable(install_test "${CMAKE_BINARY_DIR}/install_test.c")
 if(BAD_EMBED)
-    ch_launcher_add_resident(install_resident PROFILE m2p2 VIDEO HDMI HID ON HIGH_VECTORS RESET_STUB)
+    ch_launcher_add_resident(install_resident PROFILE m2p2 VIDEO HDMI HID ON)
 else()
     ch_launcher_add_resident(install_resident PROFILE m2p2 VIDEO HDMI HID ON INSTALLABLE)
     get_target_property(def install_resident COMPILE_DEFINITIONS)
@@ -254,7 +254,7 @@ def main():
             ('m2p2-uf2-launcher-TV-HID', ['-DHDMI=OFF', '-DTV=ON']),
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
-                      f'-DEXPECTED_NAME={name}-HIGHVEC-RESETSTUB-PRECRT-PREMENU', *args)
+                      f'-DEXPECTED_NAME={name}', *args)
     print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, six standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 

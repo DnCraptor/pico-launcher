@@ -42,25 +42,9 @@ endfunction()
 # Image packing is optional via ch_launcher_embed_resident; no cross-CRT calls.
 # PROFILE is the existing board wiring profile, not PICO_BOARD.
 function(ch_launcher_add_resident target)
-    cmake_parse_arguments(PARSE_ARGV 1 CH "HIGH_VECTORS;RESET_STUB;PRE_CRT;PRE_CRT_MENU;INSTALLABLE" "PROFILE;VIDEO;HID;FLASH_KIB" "")
+    cmake_parse_arguments(PARSE_ARGV 1 CH "INSTALLABLE" "PROFILE;VIDEO;HID;FLASH_KIB" "")
     if (CH_UNPARSED_ARGUMENTS OR CH_KEYWORDS_MISSING_VALUES)
         message(FATAL_ERROR "Invalid launcher target arguments: ${ARGN}")
-    endif()
-    # Installation is explicit and always uses the complete tested chain.
-    if (CH_INSTALLABLE)
-        set(CH_HIGH_VECTORS ON)
-        set(CH_RESET_STUB ON)
-        set(CH_PRE_CRT ON)
-        set(CH_PRE_CRT_MENU ON)
-    endif()
-    if (CH_PRE_CRT_MENU AND NOT CH_PRE_CRT)
-        message(FATAL_ERROR "PRE_CRT_MENU requires PRE_CRT")
-    endif()
-    if (CH_PRE_CRT AND NOT CH_RESET_STUB)
-        message(FATAL_ERROR "PRE_CRT requires the tested RESET_STUB path")
-    endif()
-    if (CH_RESET_STUB AND NOT CH_HIGH_VECTORS)
-        message(FATAL_ERROR "RESET_STUB requires the tested HIGH_VECTORS path")
     endif()
     if (TARGET "${target}")
         message(FATAL_ERROR "Launcher target already exists: ${target}")
@@ -101,36 +85,22 @@ function(ch_launcher_add_resident target)
     set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${target}")
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${root}/src/*.cpp" "${root}/src/*.c")
     add_executable(${target} ${sources})
-    if (CH_HIGH_VECTORS)
-        # Explicitly opt in; no change to the SDK reset entry or low header.
-        target_sources(${target} PRIVATE
-            "${root}/boot2/resident_high_vectors.S"
-            "${root}/boot2/resident_high_vectors.c")
-        target_compile_definitions(${target} PRIVATE
-            CH_EXPERIMENTAL_HIGH_VECTORS=1
-            PICO_RUNTIME_SKIP_INIT_INSTALL_RAM_VECTOR_TABLE=1)
-    endif()
-    # Keep the normal boot layout unless this target explicitly opts in.
-    set(CH_BOOT_VECTOR_INPUT "KEEP(*(.vectors))")
-    set(CH_HIGH_SDK_VECTOR_INPUT "")
-    if (CH_RESET_STUB)
-        target_sources(${target} PRIVATE "${root}/boot2/resident_reset_stub.S")
-        target_compile_definitions(${target} PRIVATE
-            PICO_CRT0_INCLUDE_PICOBIN_ENTRY_POINT_ITEM=0
-            PICO_CRT0_INCLUDE_PICOBIN_VECTOR_TABLE_ITEM=0)
-        set(CH_BOOT_VECTOR_INPUT "KEEP(*(.ch_boot_vectors))")
-        set(CH_HIGH_SDK_VECTOR_INPUT ". = ALIGN(512); KEEP(*(.vectors))")
-        set_property(TARGET ${target} PROPERTY CH_LAUNCHER_EXPERIMENTAL_RESET_STUB TRUE)
-    endif()
+    target_sources(${target} PRIVATE
+        "${root}/boot2/resident_high_vectors.S"
+        "${root}/boot2/resident_high_vectors.c"
+        "${root}/boot2/resident_reset_stub.S")
+    target_compile_definitions(${target} PRIVATE
+        CH_EXPERIMENTAL_HIGH_VECTORS=1
+        CH_EXPERIMENTAL_PRE_CRT=1
+        CH_EXPERIMENTAL_PRE_CRT_MENU=1
+        PICO_RUNTIME_SKIP_INIT_INSTALL_RAM_VECTOR_TABLE=1
+        PICO_CRT0_INCLUDE_PICOBIN_ENTRY_POINT_ITEM=0
+        PICO_CRT0_INCLUDE_PICOBIN_VECTOR_TABLE_ITEM=0)
+    set(CH_BOOT_VECTOR_INPUT "KEEP(*(.ch_boot_vectors))")
+    set(CH_HIGH_SDK_VECTOR_INPUT ". = ALIGN(512); KEEP(*(.vectors))")
     if (CH_INSTALLABLE)
         target_compile_definitions(${target} PRIVATE CH_INSTALLABLE_RESIDENT=1)
         set_property(TARGET ${target} PROPERTY CH_LAUNCHER_INSTALLABLE TRUE)
-    endif()
-    if (CH_PRE_CRT)
-        target_compile_definitions(${target} PRIVATE CH_EXPERIMENTAL_PRE_CRT=1)
-    endif()
-    if (CH_PRE_CRT_MENU)
-        target_compile_definitions(${target} PRIVATE CH_EXPERIMENTAL_PRE_CRT_MENU=1)
     endif()
     set_target_properties(${target} PROPERTIES C_STANDARD 11 CXX_STANDARD 17)
     ch_launcher_target_io(${target} PRIVATE "${root}" "${hid}" "${out}")
@@ -248,14 +218,11 @@ function(ch_launcher_embed_resident app resident)
     if (NOT kind STREQUAL "EXECUTABLE" OR NOT is_resident OR already)
         message(FATAL_ERROR "Expected an executable and one unbundled resident target")
     endif()
-    get_target_property(experimental ${resident} CH_LAUNCHER_EXPERIMENTAL_RESET_STUB)
     get_target_property(installable ${resident} CH_LAUNCHER_INSTALLABLE)
-    set(pack_options)
-    if (installable)
-        list(APPEND pack_options --installable)
-    elseif (experimental)
-        message(FATAL_ERROR "Use INSTALLABLE, not standalone RESET_STUB, to embed a reset hook")
+    if (NOT installable)
+        message(FATAL_ERROR "Use INSTALLABLE to embed a resident")
     endif()
+    set(pack_options --installable)
     get_target_property(profile ${resident} CH_LAUNCHER_PROFILE)
     get_target_property(video ${resident} CH_LAUNCHER_VIDEO)
     get_target_property(hid ${resident} CH_LAUNCHER_HID)
