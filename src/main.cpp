@@ -1051,14 +1051,25 @@ static void before_main(void) {
                 :: [start] "r" (XIP_BASE + (64ul << 10)), [vtable] "X" (PPB_BASE + M33_VTOR_OFFSET)
             );
         } else {
-            // VTOR deliberately stays at 0x10000000 to preserve app IRQ vectors;
-            // we only override Reset via manual jump using archived block
+            // The application's flash vectors remain at the low address.
+            // Reset is taken from its archived original first sector.
             asm volatile (
+#if CH_EXPERIMENTAL_HIGH_VECTORS
+                "ldr r0, =%[app_vtor]\n"
+                "ldr r1, =%[vtor_reg]\n"
+                "str r0, [r1]\n"
+                "dsb\n"
+                "isb\n"
+#endif
                 "ldr r0, =%[zb_addr]\n"
                 "ldmia r0, {r0, r1}\n"
                 "msr msp, r0\n"
                 "bx r1\n"
                 :: [zb_addr] "X" (ZERO_BLOCK_ADDRESS)
+#if CH_EXPERIMENTAL_HIGH_VECTORS
+                , [app_vtor] "X" (XIP_BASE), [vtor_reg] "X" (PPB_BASE + M33_VTOR_OFFSET)
+                : "r0", "r1", "memory"
+#endif
             );
         }
         __unreachable();

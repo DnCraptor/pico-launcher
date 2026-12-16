@@ -54,6 +54,7 @@ option(HDMI "Enable HDMI display" ON)
 option(TV "Enable TV composite output" OFF)
 option(SOFTTV "Enable TV soft composite output" OFF)
 option(HID "Enable USB HID host (USB drive mode is unavailable)" ON)
+option(CH_EXPERIMENTAL_HIGH_VECTORS "Use independent resident IRQ vectors" OFF)
 
 if (PICO_PC AND (NOT HDMI OR VGA OR TFT OR TV OR SOFTTV))
     message(FATAL_ERROR "PICO_PC uses the onboard HDMI/DVI output; enable HDMI and disable other video outputs")
@@ -99,12 +100,20 @@ else()
 endif()
 
 include(cmake/LauncherTargets.cmake)
+set(resident_options)
+if (CH_EXPERIMENTAL_HIGH_VECTORS)
+    list(APPEND resident_options HIGH_VECTORS)
+endif()
 ch_launcher_add_resident(${PROJECT_NAME}
-    PROFILE ${profile} VIDEO ${video} HID "${HID}" FLASH_KIB ${FLASH_SIZE})
+    PROFILE ${profile} VIDEO ${video} HID "${HID}" FLASH_KIB ${FLASH_SIZE}
+    ${resident_options})
 
 set(BUILD_NAME "${profile}-uf2-${PROJECT_NAME}-${video}")
 if (HID)
     string(APPEND BUILD_NAME "-HID")
+endif()
+if (CH_EXPERIMENTAL_HIGH_VECTORS)
+    string(APPEND BUILD_NAME "-HIGHVEC")
 endif()
 set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin/${CMAKE_BUILD_TYPE}")
 set_target_properties(${PROJECT_NAME} PROPERTIES

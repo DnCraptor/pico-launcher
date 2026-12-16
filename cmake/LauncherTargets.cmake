@@ -42,7 +42,7 @@ endfunction()
 # Image packing is optional via ch_launcher_embed_resident; no cross-CRT calls.
 # PROFILE is the existing board wiring profile, not PICO_BOARD.
 function(ch_launcher_add_resident target)
-    cmake_parse_arguments(PARSE_ARGV 1 CH "" "PROFILE;VIDEO;HID;FLASH_KIB" "")
+    cmake_parse_arguments(PARSE_ARGV 1 CH "HIGH_VECTORS" "PROFILE;VIDEO;HID;FLASH_KIB" "")
     if (CH_UNPARSED_ARGUMENTS OR CH_KEYWORDS_MISSING_VALUES)
         message(FATAL_ERROR "Invalid launcher target arguments: ${ARGN}")
     endif()
@@ -85,6 +85,15 @@ function(ch_launcher_add_resident target)
     set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${target}")
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${root}/src/*.cpp" "${root}/src/*.c")
     add_executable(${target} ${sources})
+    if (CH_HIGH_VECTORS)
+        # Explicitly opt in; no change to the SDK reset entry or low header.
+        target_sources(${target} PRIVATE
+            "${root}/boot2/resident_high_vectors.S"
+            "${root}/boot2/resident_high_vectors.c")
+        target_compile_definitions(${target} PRIVATE
+            CH_EXPERIMENTAL_HIGH_VECTORS=1
+            PICO_RUNTIME_SKIP_INIT_INSTALL_RAM_VECTOR_TABLE=1)
+    endif()
     set_target_properties(${target} PROPERTIES C_STANDARD 11 CXX_STANDARD 17)
     ch_launcher_target_io(${target} PRIVATE "${root}" "${hid}" "${out}")
     target_sources(${target} PRIVATE "${d}/graphics/graphics.c")
