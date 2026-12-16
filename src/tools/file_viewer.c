@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "ff.h"
-#include "graphics.h"
+#include "ui/ui_video_surface.h"
 #include "pico/stdlib.h"
 #include "ui/ui_footer.h"
 #include "ui/ui_input.h"

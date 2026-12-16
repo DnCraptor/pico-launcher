@@ -2,11 +2,12 @@
 #include <string.h>
 
 void draw_text(const char string[TEXTMODE_COLS + 1], uint32_t x, uint32_t y, uint8_t color, uint8_t bgcolor) {
+    if (!string || !text_buffer || x >= TEXTMODE_COLS || y >= TEXTMODE_ROWS) return;
     uint8_t* t_buf = text_buffer + TEXTMODE_COLS * 2 * y + 2 * x;
-    for (int xi = TEXTMODE_COLS * 2; xi--;) {
+    for (uint32_t xi = TEXTMODE_COLS - x; xi--;) {
         if (!*string) break;
         *t_buf++ = *string++;
-        *t_buf++ = bgcolor << 4 | color & 0xF;
+        *t_buf++ = (bgcolor << 4) | (color & 0xF);
     }
 }
 

@@ -1,5 +1,7 @@
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <pico.h>
 #include <hardware/vreg.h>
 #include <hardware/clocks.h>
@@ -384,6 +386,10 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
     __unreachable();
 }
 
+// From here on, UI code uses the active text surface, not driver constants.
+#include "ui/ui_video_surface.h"
+#include "ui/directory_window.h"
+
 bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     draw_text("[ Loading... ]", 1, 0, 10, 1);
     sleep_ms(500);
@@ -395,15 +401,20 @@ bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     return true;
 }
 
-typedef struct __attribute__((__packed__)) {
+typedef struct {
     bool is_directory;
     bool is_executable;
-    size_t size;
-    char filename[79];
+    FSIZE_t size;
+    char filename[sizeof(((FILINFO*)nullptr)->fname)];
 } file_item_t;
 
-constexpr int max_files = 2500;
-static file_item_t fileItems[max_files];
+struct browser_workspace {
+    char basepath[256];
+    char tmp[256];
+    DIR dir;
+    FILINFO info;
+    file_item_t item;
+};
 
 static FRESULT browser_delete_tree(const char *path, bool is_directory) {
     if (!is_directory)
@@ -475,32 +486,25 @@ static void draw_filebrowser_chrome(const char *basepath, char *title, size_t ti
 #endif
 }
 
-int compareFileItems(const void* a, const void* b) {
-    const auto* itemA = (file_item_t *)a;
-    const auto* itemB = (file_item_t *)b;
-    // Directories come first
-    if (itemA->is_directory && !itemB->is_directory)
-        return -1;
-    if (!itemA->is_directory && itemB->is_directory)
-        return 1;
-    // Sort files alphabetically
-    return strcmp(itemA->filename, itemB->filename);
-}
+struct browser_less {
+    bool operator()(const file_item_t &a, const file_item_t &b) const {
+        // Synthetic parent entry first, then directories, then files.
+        const bool parent_a = strcmp(a.filename, "..") == 0;
+        const bool parent_b = strcmp(b.filename, "..") == 0;
+        if (parent_a != parent_b) return parent_a;
+        if (a.is_directory != b.is_directory) return a.is_directory;
+        return strcmp(a.filename, b.filename) < 0;
+    }
+};
 
 static void browser_help(void) {
-    // Fixed for the smallest supported text mode (53x30), but centred in
-    // wider modes such as 80 columns.
-    const uint32_t width = 51u;
-    const uint32_t height = 26u;
+    const uint32_t width = TEXTMODE_COLS < 53u ? TEXTMODE_COLS - 2u : 51u;
+    const uint32_t height = TEXTMODE_ROWS < 28u ? TEXTMODE_ROWS - 2u : 26u;
     const uint32_t x = (TEXTMODE_COLS - width) / 2u;
     const uint32_t y = (TEXTMODE_ROWS - height) / 2u;
 
     ui_input_flush();
     input = 0;
-    ui_draw_box("Help", x, y, width, height);
-
-    // The interior is 49 columns by 24 rows. Keep every line within that
-    // limit so nothing can overwrite the right border in 53-column mode.
     static const char *const lines[] = {
         "Browser",
         "Enter/START  Open dir, run UF2, or view file",
@@ -530,11 +534,35 @@ static void browser_help(void) {
     };
 
     const uint32_t max_rows = height - 2u;
-    const uint32_t line_count = sizeof(lines) / sizeof(lines[0]);
-    for (uint32_t i = 0; i < line_count && i < max_rows; ++i)
-        draw_text(lines[i], x + 1u, y + 1u + i, 15, 1);
-
+    const uint32_t inner_width = width - 2u;
+    uint32_t total_rows = 0;
+    for (const char *line : lines) {
+        const uint32_t len = strlen(line);
+        total_rows += len ? (len + inner_width - 1u) / inner_width : 1u;
+    }
+    const uint32_t max_top = total_rows > max_rows ? total_rows - max_rows : 0u;
+    uint32_t top = 0;
+    bool redraw = true;
     while (true) {
+        if (redraw) {
+            ui_draw_box("Help", x, y, width, height);
+            uint32_t row = 0;
+            char clipped[50];
+            for (const char *line : lines) {
+                do {
+                    uint32_t len = strlen(line);
+                    if (len > inner_width) len = inner_width;
+                    if (row >= top && row - top < max_rows) {
+                        memcpy(clipped, line, len);
+                        clipped[len] = '\0';
+                        draw_text(clipped, x + 1u, y + 1u + row - top, 15, 1);
+                    }
+                    ++row;
+                    line += len;
+                } while (*line);
+            }
+            redraw = false;
+        }
 #ifdef HID
         keyboard_task();
 #endif
@@ -548,6 +576,16 @@ static void browser_help(void) {
                 input = 0;
                 return;
             }
+            const uint32_t old_top = top;
+            switch (event.scancode & 0xffu) {
+                case 0x48: if (top) --top; break;
+                case 0x50: if (top < max_top) ++top; break;
+                case 0x49: top = top > max_rows ? top - max_rows : 0u; break;
+                case 0x51: top = top + max_rows < max_top ? top + max_rows : max_top; break;
+                case 0x47: top = 0; break;
+                case 0x4f: top = max_top; break;
+            }
+            redraw |= old_top != top;
         }
         sleep_ms(1);
     }
@@ -606,12 +644,38 @@ void __not_in_flash_func(filebrowser)() {
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     #endif
     bool debounce = true;
-    static char basepath[256] = "";
-    static char tmp[TEXTMODE_COLS + 1];
-    constexpr int per_page = TEXTMODE_ROWS - 3;
-
-    static DIR dir;
-    static FILINFO fileInfo;
+    const int per_page = (int)TEXTMODE_ROWS - 3;
+    // One visible page plus scan/path workspace, only while the browser is open.
+    std::unique_ptr<browser_workspace> work(new (std::nothrow) browser_workspace{});
+    std::unique_ptr<file_item_t[]> items(new (std::nothrow) file_item_t[per_page]);
+    if (!work || !items) {
+        ui_message_box("Browser", "Not enough SRAM", nullptr, 30, 12, 1);
+        sleep_ms(1500);
+        return;
+    }
+    auto &basepath = work->basepath;
+    auto &tmp = work->tmp;
+    directory_window<file_item_t, browser_less> window(items.get(), per_page, {});
+    auto scan = [&](auto visit) {
+        if (FR_OK != f_opendir(&work->dir, basepath)) return false;
+        if (*basepath) {
+            work->item = {};
+            work->item.is_directory = true;
+            strcpy(work->item.filename, "..");
+            visit(work->item);
+        }
+        FRESULT result;
+        while ((result = f_readdir(&work->dir, &work->info)) == FR_OK && *work->info.fname) {
+            auto &item = work->item;
+            item.is_directory = (work->info.fattrib & AM_DIR) != 0;
+            item.size = work->info.fsize;
+            item.is_executable = !item.is_directory && isExecutable(work->info.fname);
+            strcpy(item.filename, work->info.fname); // same capacity as FILINFO::fname
+            visit(item);
+        }
+        const FRESULT close_result = f_closedir(&work->dir);
+        return result == FR_OK && close_result == FR_OK;
+    };
 
     if (FR_OK != f_mount(&fs, "SD", 1)) {
         draw_text("SD Card not inserted or SD Card error!", 0, 2, 12, 0);
@@ -620,44 +684,13 @@ void __not_in_flash_func(filebrowser)() {
     }
 
     while (true) {
-        memset(fileItems, 0, sizeof(file_item_t) * max_files);
-        int total_files = 0;
-
         draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
-        memset(tmp, ' ', TEXTMODE_COLS);
-
-        if (FR_OK != f_opendir(&dir, basepath)) {
-            draw_text("Failed to open directory", 1, 2, 4, 0);
-            while (true);
+        if (!window.reset(scan)) {
+            ui_message_box("Browser", "Unable to read directory", nullptr, 34, 12, 1);
+            sleep_ms(1500);
+            return;
         }
-
-        if (strlen(basepath) > 0) {
-            strcpy(fileItems[total_files].filename, "..\0");
-            fileItems[total_files].is_directory = true;
-            fileItems[total_files].size = 0;
-            total_files++;
-        }
-
-        while (f_readdir(&dir, &fileInfo) == FR_OK &&
-               fileInfo.fname[0] != '\0' &&
-               total_files < max_files
-        ) {
-            // Set the file item properties
-            fileItems[total_files].is_directory = fileInfo.fattrib & AM_DIR;
-            fileItems[total_files].size = fileInfo.fsize;
-            fileItems[total_files].is_executable = isExecutable(fileInfo.fname);
-            strncpy(fileItems[total_files].filename, fileInfo.fname, sizeof(fileItems[0].filename) - 1);
-            fileItems[total_files].filename[sizeof(fileItems[0].filename) - 1] = 0;
-            total_files++;
-        }
-        f_closedir(&dir);
-
-        qsort(fileItems, total_files, sizeof(file_item_t), compareFileItems);
-
-        if (total_files > max_files) {
-            draw_text(" Too many files!! ", TEXTMODE_COLS - 17, 0, 12, 3);
-        }
-
+        const int total_files = window.total();
         int offset = 0;
         int current_item = 0;
 
@@ -700,7 +733,7 @@ void __not_in_flash_func(filebrowser)() {
             }
 
             if (view_requested && total_files > 0) {
-                const auto file_at_cursor = fileItems[offset + current_item];
+                const auto &file_at_cursor = window.at(current_item);
                 if (!file_at_cursor.is_directory &&
                     build_path(tmp, sizeof(tmp), basepath, file_at_cursor.filename)) {
                     input = 0;
@@ -711,7 +744,7 @@ void __not_in_flash_func(filebrowser)() {
             }
 
             if (edit_requested && total_files > 0) {
-                const auto file_at_cursor = fileItems[offset + current_item];
+                const auto &file_at_cursor = window.at(current_item);
                 if (!file_at_cursor.is_directory &&
                     build_path(tmp, sizeof(tmp), basepath, file_at_cursor.filename)) {
                     input = 0;
@@ -722,11 +755,10 @@ void __not_in_flash_func(filebrowser)() {
             }
 
             if (delete_requested && total_files > 0) {
-                const int selected = offset + current_item;
-                const auto file_at_cursor = fileItems[selected];
+                const auto &file_at_cursor = window.at(current_item);
 
                 if (strcmp(file_at_cursor.filename, "..") != 0) {
-                    char prompt[TEXTMODE_COLS + 1u];
+                    char prompt[161];
                     snprintf(prompt, sizeof(prompt), "%s '%s'?",
                              file_at_cursor.is_directory ? "Delete directory" : "Delete file",
                              file_at_cursor.filename);
@@ -743,28 +775,17 @@ void __not_in_flash_func(filebrowser)() {
                                                 : "Deleting file...");
                         const FRESULT result = browser_delete_tree(tmp, file_at_cursor.is_directory);
                         ui_disk_guard_end();
-                        if (result == FR_OK) {
-                            if (selected + 1 < total_files) {
-                                memmove(&fileItems[selected], &fileItems[selected + 1],
-                                        (size_t)(total_files - selected - 1) * sizeof(fileItems[0]));
-                            }
-                            --total_files;
-
-                            if (total_files == 0) {
-                                offset = 0;
-                                current_item = 0;
-                            } else {
-                                if (offset >= total_files)
-                                    offset = total_files - 1;
-                                if (offset + current_item >= total_files)
-                                    current_item = total_files - offset - 1;
-                            }
-                        } else {
+                        if (result != FR_OK) {
                             ui_message_box("Delete failed",
                                            "Unable to delete selected object",
                                            file_at_cursor.filename, 46, 12, 1);
                             sleep_ms(1000);
                         }
+                        // Even a failed recursive deletion may have changed the directory.
+                        input = 0;
+                        ui_input_flush();
+                        debounce = false;
+                        break; // rebuild the sorted window from SD
                     }
                     input = 0;
                     ui_input_flush();
@@ -899,8 +920,17 @@ void __not_in_flash_func(filebrowser)() {
                 }
             }
 
-            if (debounce && ((nespad_state & DPAD_START) != 0 || input == 0x1C)) {
-                auto file_at_cursor = fileItems[offset + current_item];
+            // Navigation never refers to an invisible/out-of-range entry.
+            const int last_offset = total_files > per_page ? total_files - per_page : 0;
+            if (offset < 0) offset = 0;
+            if (offset > last_offset) offset = last_offset;
+            if (!window.seek(offset, scan)) break; // directory changed or read failed
+            const int visible = window.count();
+            if (current_item >= visible) current_item = visible ? visible - 1 : 0;
+            if (current_item < 0) current_item = 0;
+
+            if (visible && debounce && ((nespad_state & DPAD_START) != 0 || input == 0x1C)) {
+                const auto &file_at_cursor = window.at(current_item);
 
                 if (file_at_cursor.is_directory) {
                     if (strcmp(file_at_cursor.filename, "..") == 0) {
@@ -911,7 +941,14 @@ void __not_in_flash_func(filebrowser)() {
                         }
                     }
                     else {
-                        sprintf(basepath, "%s\\%s", basepath, file_at_cursor.filename);
+                        if (!build_path(tmp, sizeof(tmp), basepath, file_at_cursor.filename)) {
+                            ui_message_box("Directory", "Path is too long", nullptr, 34, 12, 1);
+                            sleep_ms(800);
+                            debounce = false;
+                            draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                            continue;
+                        }
+                        strcpy(basepath, tmp);
                     }
                     debounce = false;
                     break;
@@ -932,26 +969,29 @@ void __not_in_flash_func(filebrowser)() {
                 }
             }
 
+            if (!visible) ui_status_draw("Empty directory", 11, 1);
             for (int i = 0; i < per_page; i++) {
-                const auto item = fileItems[offset + i];
                 uint8_t color = 11;
                 uint8_t bg_color = 1;
-
-                if (i == current_item) {
-                    color = 0;
-                    bg_color = 3;
-                    snprintf(tmp, TEXTMODE_COLS, "Size: %iKb, File %lu of %i",
-                             item.size / 1024, offset + i + 1, total_files);
-                    ui_status_draw(tmp, 11, 1);
+                const uint32_t width = TEXTMODE_COLS - 2u;
+                if (i < visible) {
+                    const auto &item = window.at(i);
+                    if (i == current_item) {
+                        color = 0;
+                        bg_color = 3;
+                        snprintf(tmp, sizeof(tmp), "Size: %lu KiB, File %d of %d",
+                                 (unsigned long)(item.size / 1024), offset + i + 1, total_files);
+                        ui_status_draw(tmp, 11, 1);
+                    }
+                    color = item.is_directory ? 15 : color;
+                    color = item.is_executable ? 10 : color;
+                    const auto len = strlen(item.filename);
+                    memset(tmp, ' ', width);
+                    memcpy(tmp, item.filename, len < width ? len : width);
+                } else {
+                    memset(tmp, ' ', width);
                 }
-
-                const auto len = strlen(item.filename);
-                color = item.is_directory ? 15 : color;
-                color = item.is_executable ? 10 : color;
-                //color = strstr((char *)rom_filename, item.filename) != nullptr ? 13 : color;
-                memset(tmp, ' ', TEXTMODE_COLS - 2);
-                tmp[TEXTMODE_COLS - 2] = '\0';
-                memcpy(&tmp, item.filename, len < TEXTMODE_COLS - 2 ? len : TEXTMODE_COLS - 2);
+                tmp[width] = '\0';
                 draw_text(tmp, 1, i + 1, color, bg_color);
             }
         }

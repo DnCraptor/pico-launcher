@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "graphics.h"
+#include "ui_video_surface.h"
 
 static size_t footer_items_width(const ui_footer_item_t *items, size_t item_count) {
     size_t width = 0;

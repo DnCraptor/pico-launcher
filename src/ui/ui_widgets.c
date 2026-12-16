@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "graphics.h"
+#include "ui_video_surface.h"
 
 static void ui_draw_clipped_text(const char *text,
                                  uint32_t x,
