@@ -1,5 +1,7 @@
 #include "ui_video.h"
+#ifndef CH_LAUNCHER_COMMON
 #include "graphics.h"
+#endif
 
 static ui_video_backend_t active;
 static uint32_t cols, rows;
@@ -21,8 +23,13 @@ void ui_video_unbind(void) {
     cols = rows = 0;
 }
 
+#ifdef CH_LAUNCHER_COMMON
+uint32_t ui_video_cols(void) { return cols; }
+uint32_t ui_video_rows(void) { return rows; }
+#else
 uint32_t ui_video_cols(void) { return cols ? cols : TEXTMODE_COLS; }
 uint32_t ui_video_rows(void) { return rows ? rows : TEXTMODE_ROWS; }
+#endif
 
 void ui_video_draw_text(const char *text, uint32_t x, uint32_t y, uint8_t fg, uint8_t bg) {
     const uint32_t width = ui_video_cols();
@@ -32,8 +39,11 @@ void ui_video_draw_text(const char *text, uint32_t x, uint32_t y, uint8_t fg, ui
     if (!length) return;
     if (active.draw_text) {
         active.draw_text(active.context, text, length, x, y, fg, bg);
-    } else {
+    }
+#ifndef CH_LAUNCHER_COMMON
+    else {
         /* Fallback draw_text is also clipped at the framebuffer boundary. */
         draw_text(text, x, y, fg, bg);
     }
+#endif
 }

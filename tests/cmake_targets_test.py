@@ -10,7 +10,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = '''src/main.cpp src/fallback_video.cpp src/ui/ui_video.c
+SOURCES = '''src/main.cpp src/fallback_video.cpp src/resident_services.cpp src/resident_api.cpp
+ src/ui/ui_video.c src/ui/ui_input.c src/tools/file_editor.c src/tools/file_viewer.c
  drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
  drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio
  drivers/nespad/nespad.cpp drivers/graphics/graphics.c
@@ -97,6 +98,46 @@ if(BAD_PROFILE)
 endif()
 if(BAD_HID)
     ch_launcher_add_resident(bad PROFILE m2p2 VIDEO VGA HID wrong)
+endif()
+foreach(profile m1p2 m2p2 z0p2 PCp2)
+    foreach(hid ON OFF)
+        set(common "c_${profile}_${hid}")
+        ch_launcher_add_common(${common} PROFILE ${profile} HID ${hid})
+        get_target_property(src ${common} INTERFACE_SOURCES)
+        get_target_property(def ${common} INTERFACE_COMPILE_DEFINITIONS)
+        get_target_property(libs ${common} INTERFACE_LINK_LIBRARIES)
+        get_target_property(kind ${common} TYPE)
+        if(NOT kind STREQUAL "INTERFACE_LIBRARY" OR NOT "CH_LAUNCHER_COMMON=1" IN_LIST def)
+            message(FATAL_ERROR "Wrong Common library type/definition")
+        endif()
+        foreach(required /src/main.cpp /src/resident_services.cpp /src/ui/ui_video.c
+                         /src/tools/file_editor.c /src/tools/file_viewer.c /fatfs/ff.c /sdcard/sdcard.c /nespad/nespad.cpp)
+            if(NOT src MATCHES "${required}")
+                message(FATAL_ERROR "Common is missing ${required}")
+            endif()
+        endforeach()
+        if(src MATCHES "/fallback_video.cpp|/resident_api.cpp|/drivers/(graphics|hdmi|st7789|tv|tv-software|vga-nextgen)/")
+            message(FATAL_ERROR "Resident-only code leaked into Common: ${src}")
+        endif()
+        if(def MATCHES "HDMI_BASE_PIN|VGA_BASE_PIN|TFT_.*PIN|PICO_FLASH_SIZE_BYTES|FLASH_SIZE=")
+            message(FATAL_ERROR "Common overrides application video/flash settings: ${def}")
+        endif()
+        if(hid)
+            if(NOT "HID=1" IN_LIST def OR NOT "tinyusb_host" IN_LIST libs OR "tinyusb_device" IN_LIST libs)
+                message(FATAL_ERROR "Common HID mismatch")
+            endif()
+        else()
+            if("HID=1" IN_LIST def OR NOT "tinyusb_device" IN_LIST libs OR "tinyusb_host" IN_LIST libs)
+                message(FATAL_ERROR "Common PS/2 mismatch")
+            endif()
+        endif()
+        file(WRITE "${CMAKE_BINARY_DIR}/${common}_app.c" "int main(void){return 0;}")
+        add_executable(${common}_app "${CMAKE_BINARY_DIR}/${common}_app.c")
+        target_link_libraries(${common}_app PRIVATE ${common})
+    endforeach()
+endforeach()
+if(BAD_COMMON)
+    ch_launcher_add_common(invalid PROFILE m2p2 HID unknown)
 endif()
 foreach(profile m1p2 m2p2 z0p2 PCp2)
     foreach(video HDMI VGA TV TV-SOFT TFT-ST7789 TFT-ILI9341)
@@ -186,6 +227,7 @@ def main():
         configure(launcher.parent, base / 'bad-platform', '-DBAD_PLATFORM=ON', error='requires RP2350 ARM secure')
         configure(launcher.parent, base / 'bad-profile', '-DBAD_PROFILE=ON', error='PCp2 requires HDMI')
         configure(launcher.parent, base / 'bad-hid', '-DBAD_HID=ON', error='Specify HID explicitly')
+        configure(launcher.parent, base / 'bad-common', '-DBAD_COMMON=ON', error='Specify HID explicitly')
         for i, (name, args) in enumerate([
             ('m2p2-uf2-launcher-HDMI-HID', []),
             ('m1p2-uf2-launcher-VGA', ['-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
@@ -196,7 +238,7 @@ def main():
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
                       f'-DEXPECTED_NAME={name}', *args)
-    print('CMake configure-only tests passed (38 embedded target combinations, six standalone configurations, three rejection cases).')
+    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, six standalone configurations, four rejection cases).')
 
 
 if __name__ == '__main__':

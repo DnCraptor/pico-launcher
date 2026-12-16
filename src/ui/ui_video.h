@@ -25,7 +25,8 @@ typedef struct ui_video_backend {
 } ui_video_backend_t;
 
 /* A rejected bind leaves the current backend unchanged. NULL is not a bind.
- * Caller handles driver lifecycle; unbind selects the resident fallback. */
+ * Caller handles driver lifecycle; unbind selects resident fallback, or
+ * disables output in Common (geometry is then 0x0). */
 bool ui_video_bind(const ui_video_backend_t *backend);
 void ui_video_unbind(void);
 uint32_t ui_video_cols(void);

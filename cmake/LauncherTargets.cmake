@@ -1,9 +1,45 @@
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/LauncherProfiles.cmake")
 
+# Shared driver sources, compiled once in the consuming executable's CRT.
+# Resident consumes them privately, Common exposes INTERFACE sources.
+function(ch_launcher_target_io target scope root hid out)
+    set(d "${root}/drivers")
+    if (hid)
+        file(GLOB_RECURSE usb_sources CONFIGURE_DEPENDS "${d}/usbhost/*.cpp" "${d}/usbhost/*.c")
+    else()
+        file(GLOB_RECURSE usb_sources CONFIGURE_DEPENDS "${d}/usb/*.c")
+    endif()
+
+    # Use these exact implementations, never parent driver target names.
+    target_sources(${target} ${scope}
+        "${d}/fatfs/ff.c" "${d}/fatfs/f_util.c"
+        "${d}/fatfs/ffsystem.c" "${d}/fatfs/ffunicode.c"
+        "${d}/sdcard/sdcard.c" "${d}/sdcard/pio_spi.c"
+        "${d}/nespad/nespad.cpp" ${usb_sources})
+    target_include_directories(${target} ${scope} "${root}/src"
+        "${d}/fatfs" "${d}/sdcard" "${d}/nespad")
+    target_link_libraries(${target} ${scope} pico_runtime pico_stdlib hardware_pio
+        hardware_clocks hardware_spi pico_multicore hardware_flash tinyusb_board)
+    pico_generate_pio_header(${target} "${d}/sdcard/spi.pio" OUTPUT_DIR "${out}/pio")
+    if (hid)
+        target_sources(${target} ${scope} "${d}/ps2kbd/ps2.cpp" "${d}/ps2kbd/ps2kbd_mrmltr.cpp")
+        target_include_directories(${target} ${scope} "${d}/ps2kbd" "${d}/usbhost" "${d}/usb")
+        target_compile_definitions(${target} ${scope} HID=1)
+        target_link_libraries(${target} ${scope} tinyusb_host)
+        pico_generate_pio_header(${target} "${d}/ps2kbd/ps2kbd_mrmltr.pio"
+            "${d}/ps2kbd/ps2kbd_mrmltr2.pio" OUTPUT_DIR "${out}/pio")
+    else()
+        target_sources(${target} ${scope} "${d}/ps2/ps2.c")
+        target_include_directories(${target} ${scope} "${d}/ps2" "${d}/usb")
+        target_link_libraries(${target} ${scope} tinyusb_device)
+    endif()
+
+endfunction()
+
 # Create a separate, high-linked launcher ELF from source. The parent must
 # have already initialized Pico SDK for the same RP2350 ARM secure platform.
-# No image packing, Common library or cross-CRT calls are enabled here.
+# No image packing or cross-CRT calls are enabled here.
 # PROFILE is the existing board wiring profile, not PICO_BOARD.
 function(ch_launcher_add_resident target)
     cmake_parse_arguments(PARSE_ARGV 1 CH "" "PROFILE;VIDEO;HID;FLASH_KIB" "")
@@ -48,38 +84,11 @@ function(ch_launcher_add_resident target)
     set(d "${root}/drivers")
     set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${target}")
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${root}/src/*.cpp" "${root}/src/*.c")
-    if (hid)
-        file(GLOB_RECURSE usb_sources CONFIGURE_DEPENDS "${d}/usbhost/*.cpp" "${d}/usbhost/*.c")
-    else()
-        file(GLOB_RECURSE usb_sources CONFIGURE_DEPENDS "${d}/usb/*.c")
-    endif()
-
-    add_executable(${target} ${sources} ${usb_sources})
+    add_executable(${target} ${sources})
     set_target_properties(${target} PROPERTIES C_STANDARD 11 CXX_STANDARD 17)
-    # Explicit PRIVATE sources, not generic driver targets: parent projects
-    # already define fatfs, sdcard, graphics, etc. with different implementations.
-    target_sources(${target} PRIVATE
-        "${d}/fatfs/ff.c" "${d}/fatfs/f_util.c"
-        "${d}/fatfs/ffsystem.c" "${d}/fatfs/ffunicode.c"
-        "${d}/sdcard/sdcard.c" "${d}/sdcard/pio_spi.c"
-        "${d}/nespad/nespad.cpp" "${d}/graphics/graphics.c")
-    target_include_directories(${target} PRIVATE "${root}/src"
-        "${d}/fatfs" "${d}/sdcard" "${d}/nespad" "${d}/graphics")
-    target_link_libraries(${target} PRIVATE pico_runtime pico_stdlib hardware_pio
-        hardware_clocks hardware_spi pico_multicore hardware_flash tinyusb_board)
-    pico_generate_pio_header(${target} "${d}/sdcard/spi.pio" OUTPUT_DIR "${out}/pio")
-    if (hid)
-        target_sources(${target} PRIVATE "${d}/ps2kbd/ps2.cpp" "${d}/ps2kbd/ps2kbd_mrmltr.cpp")
-        target_include_directories(${target} PRIVATE "${d}/ps2kbd" "${d}/usbhost" "${d}/usb")
-        target_compile_definitions(${target} PRIVATE HID=1)
-        target_link_libraries(${target} PRIVATE tinyusb_host)
-        pico_generate_pio_header(${target} "${d}/ps2kbd/ps2kbd_mrmltr.pio"
-            "${d}/ps2kbd/ps2kbd_mrmltr2.pio" OUTPUT_DIR "${out}/pio")
-    else()
-        target_sources(${target} PRIVATE "${d}/ps2/ps2.c")
-        target_include_directories(${target} PRIVATE "${d}/ps2" "${d}/usb")
-        target_link_libraries(${target} PRIVATE tinyusb_device)
-    endif()
+    ch_launcher_target_io(${target} PRIVATE "${root}" "${hid}" "${out}")
+    target_sources(${target} PRIVATE "${d}/graphics/graphics.c")
+    target_include_directories(${target} PRIVATE "${d}/graphics")
 
     if (CH_VIDEO MATCHES "^TFT-")
         set(video_dir st7789)
@@ -129,4 +138,47 @@ function(ch_launcher_add_resident target)
     pico_enable_stdio_uart(${target} 0)
     pico_enable_stdio_usb(${target} 0)
     message(STATUS "Launcher ${target}: ${CH_PROFILE}, ${CH_VIDEO}, HID=${hid}, Flash=${CH_FLASH_KIB} KiB")
+endfunction()
+
+# Common is a source/interface library, not a second linked runtime or an ELF.
+# Link it to one emulator target AFTER pico_sdk_init(). The emulator must not
+# also compile its own FATFS/SD/input/USB implementations. Its own video/audio
+# and CRT remain unchanged. This is deliberately not the high-image ABI.
+function(ch_launcher_add_common target)
+    cmake_parse_arguments(PARSE_ARGV 1 CH "" "PROFILE;HID" "")
+    if (CH_UNPARSED_ARGUMENTS OR CH_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "Invalid Common arguments: ${ARGN}")
+    endif()
+    if (TARGET "${target}")
+        message(FATAL_ERROR "Launcher target already exists: ${target}")
+    endif()
+    if (NOT COMMAND pico_generate_pio_header OR NOT TARGET pico_stdlib)
+        message(FATAL_ERROR "Initialize Pico SDK before creating a Common target")
+    endif()
+    if (NOT PICO_PLATFORM MATCHES "^rp2350(-arm-s)?$")
+        message(FATAL_ERROR "Common currently requires RP2350 ARM secure; got ${PICO_PLATFORM}")
+    endif()
+    if (NOT CH_PROFILE MATCHES "^(PCp2|z0p2|m2p2|m1p2)$")
+        message(FATAL_ERROR "Unknown launcher profile: ${CH_PROFILE}")
+    endif()
+    string(TOUPPER "${CH_HID}" hid)
+    if (hid MATCHES "^(ON|YES|TRUE|Y|1)$")
+        set(hid ON)
+    elseif (hid MATCHES "^(OFF|NO|FALSE|N|0)$")
+        set(hid OFF)
+    else()
+        message(FATAL_ERROR "Specify HID explicitly (ON or OFF)")
+    endif()
+    get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${target}")
+    add_library(${target} INTERFACE)
+    file(GLOB ui_sources CONFIGURE_DEPENDS "${root}/src/ui/*.c")
+    file(GLOB tools_sources CONFIGURE_DEPENDS "${root}/src/tools/*.c")
+    target_sources(${target} INTERFACE "${root}/src/main.cpp"
+        "${root}/src/resident_services.cpp" ${ui_sources} ${tools_sources})
+    target_compile_features(${target} INTERFACE c_std_11 cxx_std_17)
+    target_compile_definitions(${target} INTERFACE CH_LAUNCHER_COMMON=1)
+    ch_launcher_target_io(${target} INTERFACE "${root}" "${hid}" "${out}")
+    ch_launcher_apply_profile(${target} "${CH_PROFILE}" INTERFACE IO_ONLY)
+    message(STATUS "Launcher Common ${target}: ${CH_PROFILE}, HID=${hid} (same CRT, application video)")
 endfunction()

@@ -3,15 +3,16 @@
 #include <memory>
 #include <new>
 #include <pico.h>
+#include <pico/stdlib.h>
+#ifndef CH_LAUNCHER_COMMON
 #include <hardware/vreg.h>
 #include <hardware/clocks.h>
 #include <hardware/flash.h>
 #include <hardware/watchdog.h>
 #include <pico/bootrom.h>
 #include <pico/multicore.h>
-#include <pico/stdlib.h>
-
 #include "graphics.h"
+#endif
 #include "ui/ui_footer.h"
 #include "ui/ui_disk_guard.h"
 #include "ui/ui_widgets.h"
@@ -26,9 +27,15 @@ extern "C" {
 
 #include "ff.h"
 #include "nespad.h"
+#include "resident_services.h"
+#include "browser_api.h"
+#include "ui/browser_dispatch.h"
+
+using ch_services::input;
+
+#ifndef CH_LAUNCHER_COMMON
 #include "uf2_policy.h"
 #include "launcher_handoff_hw.h"
-#include "resident_services.h"
 #include "resident_api.h"
 #include "fallback_video.h"
 
@@ -52,8 +59,6 @@ typedef struct UF2_Block_t {
     uint32_t magicEnd;
 } UF2_Block_t;
 
-
-using ch_services::input;
 
 static_assert(sizeof(UF2_Block_t) == 512, "UF2 block size");
 
@@ -309,12 +314,14 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
     while(1);
     __unreachable();
 }
+#endif // !CH_LAUNCHER_COMMON: resident UF2 writer
 
 // From here on, UI code uses the active text surface, not driver constants.
 #include "ui/ui_video_surface.h"
 #include "ui/directory_window.h"
 #include "ui/ui_browser_chrome.h"
 
+#ifndef CH_LAUNCHER_COMMON
 bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     draw_text("[ Loading... ]", 1, 0, 10, 1);
     sleep_ms(500);
@@ -325,6 +332,7 @@ bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     }
     return true;
 }
+#endif
 
 typedef struct {
     bool is_directory;
@@ -422,7 +430,7 @@ struct browser_less {
     }
 };
 
-static void browser_help(void) {
+static void browser_help(const ch_browser_callbacks_t *callbacks) {
     const uint32_t width = TEXTMODE_COLS < 53u ? TEXTMODE_COLS - 2u : 51u;
     const uint32_t height = TEXTMODE_ROWS < 28u ? TEXTMODE_ROWS - 2u : 26u;
     const uint32_t x = (TEXTMODE_COLS - width) / 2u;
@@ -430,7 +438,7 @@ static void browser_help(void) {
 
     ui_input_flush();
     input = 0;
-    static const char *const lines[] = {
+    static const char *const default_lines[] = {
         "Browser",
         "Enter/START  Open dir, run UF2, or view file",
         "F1           Help",
@@ -461,8 +469,11 @@ static void browser_help(void) {
 
     const uint32_t max_rows = height - 2u;
     const uint32_t inner_width = width - 2u;
+    const auto help = ch_browser_help_lines(callbacks, default_lines,
+                                           sizeof(default_lines) / sizeof(default_lines[0]));
     uint32_t total_rows = 0;
-    for (const char *line : lines) {
+    for (size_t i = 0; i < help.count; ++i) {
+        const char *line = help.lines[i] ? help.lines[i] : "";
         const uint32_t len = strlen(line);
         total_rows += len ? (len + inner_width - 1u) / inner_width : 1u;
     }
@@ -474,7 +485,8 @@ static void browser_help(void) {
             ui_draw_box("Help", x, y, width, height);
             uint32_t row = 0;
             char clipped[50];
-            for (const char *line : lines) {
+            for (size_t i = 0; i < help.count; ++i) {
+                const char *line = help.lines[i] ? help.lines[i] : "";
                 do {
                     uint32_t len = strlen(line);
                     if (len > inner_width) len = inner_width;
@@ -546,30 +558,22 @@ static bool browser_confirm(const char *title, const char *line1, const char *li
     }
 }
 
-static inline bool isExecutable(const char pathname[256]) {
-    const char* extension = strrchr(pathname, '.');
-    if (extension == nullptr) {
-        return false;
-    }
-    extension++; // Move past the '.' character
-    if (strcmp(extension, "uf2") == 0) {
-        return true;
-    }
-    if (strcmp(extension, "UF2") == 0) {
-        return true;
-    }
-    if (strcmp(extension, DEP_EXT) == 0) {
-        return true;
-    }
-    return isExecutableOld(pathname);
-}
+struct browser_request {
+    char path[256];
+    ch_browser_action_fn action;
+};
 
-void __not_in_flash_func(filebrowser)() {
+static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callbacks,
+                                           browser_request &request, bool resumed) {
+    // Common must never touch a hardware video driver or enter without a
+    // bound, valid text surface. Resident uses its initialized fallback.
+    if (ui_video_cols() < 16u || ui_video_rows() < 8u)
+        return CH_BROWSER_ERROR;
     #ifdef PICO_DEFAULT_LED_PIN
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     #endif
-    bool debounce = true;
+    bool debounce = !resumed;
     const int per_page = (int)TEXTMODE_ROWS - 3;
     // One visible page plus scan/path workspace, only while the browser is open.
     std::unique_ptr<browser_workspace> work(new (std::nothrow) browser_workspace{});
@@ -577,10 +581,20 @@ void __not_in_flash_func(filebrowser)() {
     if (!work || !items) {
         ui_message_box("Browser", "Not enough SRAM", nullptr, 30, 12, 1);
         sleep_ms(1500);
-        return;
+        return CH_BROWSER_ERROR;
     }
     auto &basepath = work->basepath;
     auto &tmp = work->tmp;
+    if (resumed) {
+        // The previous callback failed or requested a reload. Its selected
+        // path still contains the directory, so rebuild there with no cache.
+        const char *separator = strrchr(request.path, '\\');
+        if (separator) {
+            const size_t len = (size_t)(separator - request.path);
+            memcpy(basepath, request.path, len);
+            basepath[len] = '\0';
+        }
+    }
     directory_window<file_item_t, browser_less> window(items.get(), per_page, {});
     auto scan = [&](auto visit) {
         if (FR_OK != f_opendir(&work->dir, basepath)) return false;
@@ -595,7 +609,8 @@ void __not_in_flash_func(filebrowser)() {
             auto &item = work->item;
             item.is_directory = (work->info.fattrib & AM_DIR) != 0;
             item.size = work->info.fsize;
-            item.is_executable = !item.is_directory && isExecutable(work->info.fname);
+            item.is_executable = !item.is_directory &&
+                ch_browser_file_kind(callbacks, work->info.fname) != CH_BROWSER_VIEW;
             strcpy(item.filename, work->info.fname); // same capacity as FILINFO::fname
             visit(item);
         }
@@ -605,8 +620,16 @@ void __not_in_flash_func(filebrowser)() {
 
     if (!ch_services_sd_mount()) {
         draw_text("SD Card not inserted or SD Card error!", 0, 2, 12, 0);
+
+#ifdef CH_LAUNCHER_COMMON
+        draw_text("Insert some FAT32 card and retry...", 0, 3, 12, 0);
+        sleep_ms(1500);
+        return CH_BROWSER_ERROR;
+#else
         draw_text("Insert some FAT32 card and reboot...", 0, 3, 12, 0);
-        while (true);
+        // Preserve the standalone launcher's no-card recovery behavior.
+        while (true) tight_loop_contents();
+#endif
     }
 
     while (true) {
@@ -614,13 +637,16 @@ void __not_in_flash_func(filebrowser)() {
         if (!window.reset(scan)) {
             ui_message_box("Browser", "Unable to read directory", nullptr, 34, 12, 1);
             sleep_ms(1500);
-            return;
+            return CH_BROWSER_ERROR;
         }
         const int total_files = window.total();
         int offset = 0;
         int current_item = 0;
 
         while (true) {
+            // The service itself checks ownership; this is a no-op when
+            // the resident fallback/core1 already polls the gamepads.
+            ch_services_gamepad_poll();
 #ifdef HID
             ch_services_keyboard_poll();
 #endif
@@ -660,7 +686,7 @@ void __not_in_flash_func(filebrowser)() {
                 draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
 
             if (help_requested) {
-                browser_help();
+                browser_help(callbacks);
                 draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
             }
 
@@ -731,7 +757,7 @@ void __not_in_flash_func(filebrowser)() {
 
             // ESCAPE
             if (nespad_state & DPAD_B || input == 0x01) {
-                return;
+                return CH_BROWSER_CLOSED;
             }
 
 #ifndef HID
@@ -760,7 +786,7 @@ void __not_in_flash_func(filebrowser)() {
                 if (!ch_services_sd_mount()) {
                     ui_message_box("USB", "Unable to remount SD", nullptr, 30, 12, 1);
                     sleep_ms(1500);
-                    return;
+                    return CH_BROWSER_ERROR;
                 }
                 debounce = true;
                 break;
@@ -903,7 +929,21 @@ void __not_in_flash_func(filebrowser)() {
                     sleep_ms(800);
                     draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
                 } else if (file_at_cursor.is_executable) {
-                    load_firmware(tmp);
+                    const auto kind = ch_browser_file_kind(callbacks, file_at_cursor.filename);
+                    const auto action = ch_browser_action(callbacks, kind);
+                    input = 0;
+                    ui_input_flush();
+                    if (action) {
+                        strcpy(request.path, tmp);
+                        request.action = action;
+                        // Returning destroys the workspace and page before
+                        // executing any ROM/UF2 callback.
+                        return CH_BROWSER_ACTION;
+                    }
+                    ui_message_box("File", "Action unavailable", nullptr, 34, 12, 1);
+                    sleep_ms(1000);
+                    debounce = false;
+                    break;
                 } else {
                     input = 0;
                     file_viewer_run(tmp);
@@ -940,6 +980,28 @@ void __not_in_flash_func(filebrowser)() {
             }
         }
     }
+}
+
+ch_browser_result_t ch_browser_run(const ch_browser_callbacks_t *callbacks) {
+    browser_request request{};
+    bool resumed = false;
+    for (;;) {
+        const auto result = browser_run_impl(callbacks, request, resumed);
+        if (result != CH_BROWSER_ACTION) return result;
+        if (request.action(callbacks->context, request.path)) return CH_BROWSER_ACTION;
+        resumed = true;
+    }
+}
+
+#ifndef CH_LAUNCHER_COMMON
+static bool resident_flash_action(void *, const char *path) {
+    return load_firmware(path);
+}
+
+void filebrowser(void) {
+    const ch_browser_callbacks_t callbacks = {nullptr, nullptr, nullptr,
+                                              resident_flash_action, nullptr};
+    (void)ch_browser_run(&callbacks);
 }
 
 static bool application_has_menu(void) {
@@ -1122,3 +1184,4 @@ int main() {
     while(1);
     __unreachable();
 }
+#endif // !CH_LAUNCHER_COMMON: resident boot and main

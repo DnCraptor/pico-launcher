@@ -3,7 +3,9 @@
 
 /* Transitional adapter for the existing launcher UI sources only. Do not
  * include this in hardware drivers or before declaring their buffers. */
+#ifndef CH_LAUNCHER_COMMON
 #include "graphics.h"
+#endif
 #include "ui_video.h"
 #undef TEXTMODE_COLS
 #undef TEXTMODE_ROWS
