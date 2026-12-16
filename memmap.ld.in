@@ -39,6 +39,19 @@ SECTIONS
         __flash_binary_start = .;
     } > FLASH
 
+    /* Fixed resident ABI descriptor; code remains in the original high region.
+       Keep these constants in sync with src/launcher_abi.h. */
+    .resident_abi : {
+        LONG(0x524C4843)
+        LONG(0x32494241)
+        LONG(2)
+        LONG(24)
+        LONG(ADDR(.text))
+        LONG(ADDR(.text) + SIZEOF(.text))
+    } > FLASH
+    ASSERT(ADDR(.resident_abi) == ORIGIN(FLASH), "resident ABI moved")
+    ASSERT(SIZEOF(.resident_abi) == 24, "resident ABI size changed")
+
     /* The bootrom will enter the image at the point indicated in your
        IMAGE_DEF, which is usually the reset handler of your vector table.
 

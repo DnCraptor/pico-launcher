@@ -26,4 +26,33 @@ typedef struct ch_launcher_abi_v1 {
     uint32_t association_count;
 } ch_launcher_abi_v1;
 
+/* Resident descriptor (RP2350 P2), separate from application ABI v1.
+ * The linker emits this at the first address of the high FLASH region.
+ * Keep the constants in sync with memmap.ld.in. */
+#define CH_RESIDENT_ABI_ADDRESS 0x10FC0000u
+#define CH_RESIDENT_MAGIC0 0x524C4843u /* CHLR */
+#define CH_RESIDENT_MAGIC1 0x32494241u /* ABI2 */
+#define CH_RESIDENT_VERSION 2u
+
+typedef struct ch_resident_abi_v2 {
+    uint32_t magic0;
+    uint32_t magic1;
+    uint32_t version;
+    uint32_t size;
+    uint32_t text_start;
+    uint32_t text_end;
+} ch_resident_abi_v2;
+
+/* Compatibility check, not sufficient on its own to establish execution
+ * mode. Caller must first identify standalone/resident-owned execution. */
+static inline int ch_resident_abi_matches(const ch_resident_abi_v2 *abi,
+                                          uint32_t active_reset) {
+    return abi->magic0 == CH_RESIDENT_MAGIC0 && abi->magic1 == CH_RESIDENT_MAGIC1 &&
+           abi->version == CH_RESIDENT_VERSION && abi->size == sizeof(*abi) &&
+           abi->text_start >= CH_RESIDENT_ABI_ADDRESS + sizeof(*abi) &&
+           abi->text_end <= 0x11000000u && abi->text_start < abi->text_end &&
+           (active_reset & 1u) && (active_reset & ~1u) >= abi->text_start &&
+           (active_reset & ~1u) < abi->text_end;
+}
+
 #endif

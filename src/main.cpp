@@ -25,6 +25,7 @@ extern "C" {
 #include "ff.h"
 #include "nespad.h"
 #include "uf2_policy.h"
+#include "launcher_handoff_hw.h"
 
 static FATFS fs;
 semaphore vga_start_semaphore;
@@ -957,15 +958,42 @@ void __not_in_flash_func(filebrowser)() {
     }
 }
 
+static bool application_has_menu(void) {
+    const uint32_t marker = ((const uint32_t*)ZERO_BLOCK_ADDRESS)[1023];
+    if (marker != 0x3836d91a && marker != 0x3836d91b)
+        return false;
+    ch_launcher_abi_v1 abi;
+    memcpy(&abi, (const void*)(ZERO_BLOCK_ADDRESS + CH_LAUNCHER_ABI_OFFSET), sizeof(abi));
+    return uf2_policy::valid_abi(abi) && (abi.capabilities & CH_LAUNCHER_CAP_MENU);
+}
+
 __attribute__((constructor))
 static void before_main(void) {
-    if ( *(uint32_t*)(0x20000000 + (512 << 10) - 4) != 0x17F00FFF &&    // magic (enter to UI)
-         *(uint32_t*)(0x20000000 + (512 << 10) - 8) == 0x383da910       // magic 3 (enter to target)
-    ) {
-        *(uint32_t*)(0x20000000 + (512 << 10) - 8) = 0; // cleanup magic 3 (expected to be set each time, if required)
+    volatile uint32_t *const ui_magic = (volatile uint32_t*)(0x20000000 + (512 << 10) - 4);
+    volatile uint32_t *const boot_magic = (volatile uint32_t*)(0x20000000 + (512 << 10) - 8);
+    const uint32_t command = ch_handoff_pending();
+    if (command == CH_HANDOFF_FLASH) {
+        // Explicit app request takes precedence over stale legacy SRAM words.
+        *ui_magic = 0;
+        *boot_magic = 0;
+        return; // consumed by main(), after the launcher runtime is initialized
+    }
+    const bool menu = command == CH_HANDOFF_ENTER_MENU && application_has_menu();
+    ch_handoff_clear(); // also discard stale MENU_READY / invalid requests
+    if (command == CH_HANDOFF_ENTER_MENU && !menu) {
+        *ui_magic = 0x17F00FFF; // invalidated app: fall back to stock browser
+        *boot_magic = 0;
+        return;
+    }
+    if (menu || (*ui_magic != 0x17F00FFF && *boot_magic == 0x383da910)) {
+        *boot_magic = 0;
         const uint32_t marker = ((const uint32_t*)ZERO_BLOCK_ADDRESS)[1023];
         if (marker != 0x3836d91a && marker != 0x3836d91b)
             return; // no valid archived application; stay in the launcher
+        if (menu) {
+            *ui_magic = 0;
+            ch_handoff_set(CH_HANDOFF_MENU_READY, 0);
+        }
         if (marker == 0x3836d91b) {  // magic 5
             asm volatile (
                 "mov r0, %[start]\n"
@@ -995,12 +1023,62 @@ const uint8_t erase_blok[4096]
     __aligned(4096)
     __attribute__((section(".erase_block"), used)) = { 0 };
 
+static void start_browser_video(void) {
+    static bool started = false;
+    if (started)
+        return;
+    sem_init(&vga_start_semaphore, 0, 1);
+    multicore_launch_core1(render_core);
+    sem_release(&vga_start_semaphore);
+    sleep_ms(250);
+    started = true;
+}
+
+/* Called with SD mounted. Consume the file even on malformed input; the
+ * scratch request has already been consumed, so stale files never trigger it. */
+static bool read_flash_request(char path[256], uint32_t expected_hash) {
+    FIL file;
+    if (f_open(&file, CH_HANDOFF_REQUEST_FILE, FA_READ) != FR_OK)
+        return false;
+    const auto size = f_size(&file);
+    UINT count = 0;
+    bool ok = size > 0 && size <= CH_HANDOFF_PATH_MAX &&
+              f_read(&file, path, (UINT)size, &count) == FR_OK && count == size;
+    if (f_close(&file) != FR_OK)
+        ok = false;
+    if (f_unlink(CH_HANDOFF_REQUEST_FILE) != FR_OK)
+        ok = false;
+    if (!ok || !ch_handoff_valid_path(path, count) ||
+        ch_handoff_path_hash(path, count) != expected_hash)
+        return false;
+    path[count] = 0;
+    return true;
+}
+
 int main() {
     set_sys_clock_khz(252 * KHZ, 0);
 
     keyboard_init();
     //keyboard_send(0xFF);
     nespad_begin(clock_get_hz(clk_sys) / 1000, NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
+
+    if (ch_handoff_pending() == CH_HANDOFF_FLASH) {
+        const uint32_t expected_hash = watchdog_hw->scratch[2];
+        ch_handoff_clear(); // single shot, before mounting or writing flash
+        static char path[256];
+        start_browser_video();
+        if (FR_OK == f_mount(&fs, "SD", 1)) {
+            if (read_flash_request(path, expected_hash))
+                load_firmware(path); // success resets; failure returns
+            else {
+                draw_text("[ Invalid UF2 request ]", 1, 0, 12, 1);
+                sleep_ms(2500);
+            }
+            f_mount(0, "SD", 1);
+        }
+        // Failure must expose the stock browser, not re-enter the app menu.
+        filebrowser();
+    }
 
     // external magic to force UI
 	bool magic = *(uint32_t*)(0x20000000 + (512 << 10) - 4) == 0x17F00FFF;
@@ -1038,12 +1116,15 @@ int main() {
             reset_usb_boot(0, 0);
         }
 
-        // Any other key/button - run launcher
+        // ABI-aware firmware owns its menu and file associations. Legacy
+        // applications continue to use the original resident browser.
         if (magic || (nespad_state && !(nespad_state & DPAD_START)) || (input && input != 0x58)) {
-            sem_init(&vga_start_semaphore, 0, 1);
-            multicore_launch_core1(render_core);
-            sem_release(&vga_start_semaphore);
-            sleep_ms(250);
+            if (application_has_menu()) {
+                ch_handoff_set(CH_HANDOFF_ENTER_MENU, 0);
+                watchdog_enable(100, true);
+                while (1) { }
+            }
+            start_browser_video();
             filebrowser();
         }
     }
