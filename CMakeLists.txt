@@ -17,7 +17,7 @@ set(PICO_BOARD pico2 CACHE STRING "Board type")
 cmake_minimum_required(VERSION 3.22)
 
 option(ZERO2 "Waveshare RP2350 Pi Zero" OFF)
-option(PICO_PC "Olimex RP2040-PICO-PC with Raspberry Pi Pico 2" ON)
+option(PICO_PC "Olimex RP2040-PICO-PC with Raspberry Pi Pico 2" OFF)
 
 if (PICO_PC AND ZERO2)
     message(FATAL_ERROR "PICO_PC and ZERO2 select different boards")
@@ -46,7 +46,7 @@ option(ILI9341 "Enable TFT ILI9341 display" OFF)
 option(HDMI "Enable HDMI display" ON)
 option(TV "Enable TV composite output" OFF)
 option(SOFTTV "Enable TV soft composite output" OFF)
-option(HID "Enable USB HID host (USB drive mode is unavailable)" ${PICO_PC})
+option(HID "Enable USB HID host (USB drive mode is unavailable)" ON)
 
 if (PICO_PC AND (NOT HDMI OR VGA OR TFT OR TV OR SOFTTV))
     message(FATAL_ERROR "PICO_PC uses the onboard HDMI/DVI output; enable HDMI and disable other video outputs")

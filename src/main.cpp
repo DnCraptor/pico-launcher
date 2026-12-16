@@ -24,13 +24,14 @@ extern "C" {
 
 #include "ff.h"
 #include "nespad.h"
+#include "uf2_policy.h"
 
 static FATFS fs;
 semaphore vga_start_semaphore;
 #define DISP_WIDTH (320)
 #define DISP_HEIGHT (240)
 
-#define ZERO_BLOCK_OFFSET ((16ul << 20) - (256ul << 10) - (4ul << 10))
+#define ZERO_BLOCK_OFFSET uf2_policy::zero_offset
 #define ZERO_BLOCK_ADDRESS (XIP_BASE + ZERO_BLOCK_OFFSET)
 
 typedef struct UF2_Block_t {
@@ -124,29 +125,135 @@ void __time_critical_func(render_core)() {
     __unreachable();
 }
 
-inline static uint32_t __not_in_flash_func(read_flash_block)(FIL * f, uint8_t * buffer, uint32_t expected_flash_target_offset) {
-    UINT bytes_read = 0;
-    UF2_Block_t uf2_block{};
-    uint32_t data_sector_index = 0;
-    for(; data_sector_index < FLASH_SECTOR_SIZE; data_sector_index += 256) {
-        f_read(f, &uf2_block, sizeof(uf2_block), &bytes_read);
-        if (!bytes_read) break;
-        if (uf2_block.targetAddr == XIP_BASE + 0xFFFF00) { // ignore such block
-            f_read(f, &uf2_block, sizeof(uf2_block), &bytes_read);
-            if (!bytes_read) break;
-        }
-        if (expected_flash_target_offset != uf2_block.targetAddr - XIP_BASE) {
-            f_lseek(f, f_tell(f) - sizeof(uf2_block)); // we will reread this block, it doesnt belong to this continues block
-            expected_flash_target_offset = uf2_block.targetAddr - XIP_BASE;
-            break;
-        }
-        memcpy(buffer + data_sector_index, uf2_block.data, 256);
-        expected_flash_target_offset += 256;
-        #ifdef PICO_DEFAULT_LED_PIN
-        gpio_put(PICO_DEFAULT_LED_PIN, (expected_flash_target_offset >> 13) & 1);
-        #endif
+static_assert(sizeof(UF2_Block_t) == 512, "UF2 block size");
+
+// Do not use PICO_FLASH_SIZE_BYTES: this build deliberately uses 16 MiB XIP
+// even when the physical chip is smaller. Call with the other core locked out.
+static uint32_t read_flash_capacity() {
+    const uint8_t tx[4] = {0x9f, 0, 0, 0};
+    uint8_t rx[4] = {};
+    flash_do_cmd(tx, rx, sizeof(tx));
+    return uf2_policy::capacity(rx[1], rx[2], rx[3]);
+}
+
+enum class sector_result { end, ok, error };
+
+struct uf2_stream_state {
+    uint32_t seen = 0;
+    uint32_t total = 0;
+
+    bool accept(const UF2_Block_t &block) {
+        if (!seen)
+            total = block.numBlocks;
+        if (!total || block.numBlocks != total || seen >= total || block.blockNo != seen)
+            return false;
+        ++seen;
+        return true;
     }
-    return expected_flash_target_offset;
+
+    bool complete() const { return total && seen == total; }
+};
+
+// The launcher accepts SDK-style ascending application pages, including sparse
+// sectors. A missing page is erased data, not uninitialised stack contents.
+static sector_result read_sector(FIL *f, uint8_t *buffer, uint32_t flash_size,
+                                 uint32_t &sector, uint16_t &pages, bool &reserved,
+                                 uf2_stream_state &stream) {
+    memset(buffer, 0xff, FLASH_SECTOR_SIZE);
+    pages = 0;
+    uint32_t last_page = 0;
+    for (;;) {
+        const auto pos = f_tell(f);
+        UF2_Block_t block;
+        UINT count = 0;
+        if (f_read(f, &block, sizeof(block), &count) != FR_OK)
+            return sector_result::error;
+        if (!count) {
+            if (!stream.complete())
+                return sector_result::error;
+            return pages ? sector_result::ok : sector_result::end;
+        }
+        if (count != sizeof(block) || block.magicStart0 != 0x0a324655u ||
+            block.magicStart1 != 0x9e5d5157u || block.magicEnd != 0x0ab16f30u)
+            return sector_result::error;
+        const auto action = uf2_policy::classify(block.targetAddr, block.payloadSize,
+                                                block.flags, block.fileSize, flash_size);
+        if (action == uf2_policy::action::reject)
+            return sector_result::error;
+        // picotool's absolute workaround block has its own numbering.
+        if (action == uf2_policy::action::skip &&
+            uf2_policy::is_absolute_workaround(block.targetAddr, block.flags, block.fileSize))
+            continue;
+        const uint32_t offset = block.targetAddr - XIP_BASE;
+        const uint32_t base = offset & ~(FLASH_SECTOR_SIZE - 1u);
+        if (action == uf2_policy::action::program && pages && base != sector) {
+            if (base < sector || f_lseek(f, pos) != FR_OK)
+                return sector_result::error;
+            return sector_result::ok;
+        }
+        if (!stream.accept(block))
+            return sector_result::error;
+        if (action == uf2_policy::action::skip)
+            continue;
+        if (action == uf2_policy::action::reserved) {
+            reserved = true;
+            continue;
+        }
+        if (!pages)
+            sector = base;
+        else if (offset <= last_page)
+            return sector_result::error;
+        const uint32_t within = offset - sector;
+        memcpy(buffer + within, block.data, 256);
+        pages |= uint16_t(1u << (within / 256u));
+        last_page = offset;
+    }
+}
+
+static bool valid_application_vector(const uint8_t *buffer, uint32_t image_offset,
+                                     uint32_t flash_size) {
+    uint32_t vector[2];
+    memcpy(vector, buffer, sizeof(vector));
+    const uint32_t reset = vector[1] & ~1u;
+    return !(vector[0] & 3u) && vector[0] > 0x20000000u && vector[0] <= 0x20082000u &&
+           (vector[1] & 1u) && reset >= XIP_BASE + image_offset &&
+           reset < XIP_BASE + flash_size - uf2_policy::reserved_size;
+}
+
+static bool preflight_uf2(FIL *f, uint8_t *buffer, uint32_t flash_size,
+                          uint32_t image_offset, bool &bundle) {
+    bool first = true, reserved = false;
+    uint32_t sector = 0, previous = 0;
+    uint16_t pages = 0;
+    bundle = false;
+    uf2_stream_state stream;
+    uint32_t reset_offset = 0;
+    bool reset_present = false;
+    for (;;) {
+        const auto result = read_sector(f, buffer, flash_size, sector, pages, reserved, stream);
+        if (result == sector_result::error)
+            return false;
+        if (result == sector_result::end)
+            break;
+        if (first) {
+            if (sector != image_offset || !(pages & 1u) ||
+                !valid_application_vector(buffer, image_offset, flash_size))
+                return false;
+            uint32_t reset;
+            memcpy(&reset, buffer + 4, sizeof(reset));
+            reset_offset = (reset & ~1u) - XIP_BASE;
+            ch_launcher_abi_v1 abi;
+            memcpy(&abi, buffer + CH_LAUNCHER_ABI_OFFSET, sizeof(abi));
+            bundle = uf2_policy::valid_abi(abi) && (abi.capabilities & CH_LAUNCHER_CAP_BUNDLED_HIGH);
+            first = false;
+        } else if (sector <= previous) {
+            return false;
+        }
+        if (reset_offset >= sector && reset_offset - sector < FLASH_SECTOR_SIZE)
+            reset_present = (pages & (1u << ((reset_offset - sector) / 256u))) != 0;
+        previous = sector;
+    }
+    return !first && reset_present && (!reserved || bundle) && f_lseek(f, 0) == FR_OK;
 }
 
 static inline int __not_in_flash_func() memcmp32(const uint32_t* p1, const uint32_t* p2, size_t len) {
@@ -171,75 +278,118 @@ static inline bool isExecutableOld(const char pathname[256]) {
 
 static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
     FIL file;
-    if (FR_OK == f_open(&file, pathname, FA_READ)) {
-        bool e_old = isExecutableOld(pathname);
-        uint32_t flash_target_offset = e_old ? (64ul << 10) : 0;
+    if (FR_OK != f_open(&file, pathname, FA_READ))
+        return true;
 
-        multicore_lockout_start_blocking();
-        uint32_t ints = save_and_disable_interrupts();
-        bool toff = false;
-        while(true) {
-            uint8_t buffer[FLASH_SECTOR_SIZE] __aligned(4);
-            uint32_t next_flash_target_offset = read_flash_block(&file, buffer, flash_target_offset);
-            if (next_flash_target_offset == flash_target_offset) {
+    const bool e_old = isExecutableOld(pathname);
+    const uint32_t image_offset = e_old ? (64ul << 10) : 0;
+    // One sector is bigger than some configured core0 stacks.
+    static uint8_t buffer[FLASH_SECTOR_SIZE] __aligned(4);
+
+    multicore_lockout_start_blocking();
+    uint32_t ints = save_and_disable_interrupts();
+    const uint32_t flash_size = read_flash_capacity();
+    restore_interrupts(ints);
+    multicore_lockout_end_blocking();
+
+    bool bundle = false;
+    if (!flash_size || !preflight_uf2(&file, buffer, flash_size, image_offset, bundle)) {
+        f_close(&file);
+        return true;
+    }
+
+    multicore_lockout_start_blocking();
+    ints = save_and_disable_interrupts();
+    bool reserved = false, failed = false, first = true;
+    uint32_t flash_target_offset = 0, previous = 0;
+    uint16_t pages = 0;
+    uf2_stream_state stream;
+    while (true) {
+        const auto result = read_sector(&file, buffer, flash_size, flash_target_offset, pages, reserved, stream);
+        if (result == sector_result::end) {
+            failed = first || (reserved && !bundle);
+            break;
+        }
+        if (result == sector_result::error || (reserved && !bundle) ||
+            (first ? (flash_target_offset != image_offset || !(pages & 1u) ||
+                      !valid_application_vector(buffer, image_offset, flash_size)) :
+                     flash_target_offset <= previous)) {
+            failed = true;
+            break;
+        }
+        first = false;
+        previous = flash_target_offset;
+        if (flash_target_offset == 0) {
+            uint32_t *v = (uint32_t*)buffer;
+            uint32_t nm = v[1023];
+            v[1023] = 0x3836d91a; // MAGIC 2
+            // Save the original application vector, never the incoming loader.
+            if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
+                flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
+                flash_range_program(ZERO_BLOCK_OFFSET, buffer, FLASH_SECTOR_SIZE);
+                if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
+                    failed = true;
+                    break;
+                }
+            }
+            v[1] = *(uint32_t*)(XIP_BASE + 4); // preserve resident Reset
+            v[1023] = nm;
+        }
+        if (memcmp32((uint32_t*)buffer, (uint32_t*)(flash_target_offset + XIP_BASE), FLASH_SECTOR_SIZE)) {
+            flash_range_erase(flash_target_offset, FLASH_SECTOR_SIZE);
+            flash_range_program(flash_target_offset, buffer, FLASH_SECTOR_SIZE);
+            if (memcmp32((uint32_t*)buffer, (uint32_t*)(flash_target_offset + XIP_BASE), FLASH_SECTOR_SIZE)) {
+                failed = true;
                 break;
             }
-            if (flash_target_offset == 0) {
-                uint32_t *v = (uint32_t*)buffer;
-                uint32_t nm = v[1023];
-                v[1023] = 0x3836d91a; // MAGIC 2
-                // save original block
-                if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
-                    flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
-                    flash_range_program(ZERO_BLOCK_OFFSET, buffer, FLASH_SECTOR_SIZE);
-                }
-                /// patch 0x10000004 by my entry point
-                v[1] = *(uint32_t*)(XIP_BASE + 4); // my Reset (any MSP, ISRx, ets. is or for me)
-                v[1023] = nm; // recover original value
-            }
-            if (memcmp32((uint32_t*)buffer, (uint32_t*)(flash_target_offset + XIP_BASE), FLASH_SECTOR_SIZE)) {
-                flash_range_erase(flash_target_offset, FLASH_SECTOR_SIZE);
-                flash_range_program(flash_target_offset, buffer, FLASH_SECTOR_SIZE);
-            }
-            if (e_old && flash_target_offset == (64ul << 10)) {
-                uint32_t *v = (uint32_t*)buffer;
-                v[1023] = 0x3836d91b; // MAGIC 5
-                if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
-                    flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
-                    flash_range_program(ZERO_BLOCK_OFFSET, buffer, FLASH_SECTOR_SIZE);
-                }
-            }
-
-            flash_target_offset = next_flash_target_offset;
         }
-        restore_interrupts(ints);
-        multicore_lockout_end_blocking();
+        if (e_old && flash_target_offset == image_offset) {
+            uint32_t *v = (uint32_t*)buffer;
+            v[1023] = 0x3836d91b; // MAGIC 5
+            if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
+                flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
+                flash_range_program(ZERO_BLOCK_OFFSET, buffer, FLASH_SECTOR_SIZE);
+                if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
+                    failed = true;
+                    break;
+                }
+            }
+        }
         #ifdef PICO_DEFAULT_LED_PIN
-        gpio_put(PICO_DEFAULT_LED_PIN, false);
+        gpio_put(PICO_DEFAULT_LED_PIN, (flash_target_offset >> 13) & 1);
         #endif
-        f_close(&file);
-
-        if (f_open(&file, "/.firmware", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-            UINT br;
-            f_write(&file, (char*)pathname, strlen(pathname), &br);
-            f_close(&file);
-        }
-
-        *(uint32_t*)(0x20000000 + (512 << 10) - 8) = 0x383da910; // magic3
-        watchdog_enable(100, true);
-        while(1);
-        __unreachable();
     }
-    return true;
+    // A failed second pass must not advertise a bootable, partially written app.
+    if (failed && !first)
+        flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
+    restore_interrupts(ints);
+    multicore_lockout_end_blocking();
+    #ifdef PICO_DEFAULT_LED_PIN
+    gpio_put(PICO_DEFAULT_LED_PIN, false);
+    #endif
+    f_close(&file);
+    if (failed)
+        return true;
+
+    if (f_open(&file, "/.firmware", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+        UINT br;
+        f_write(&file, (char*)pathname, strlen(pathname), &br);
+        f_close(&file);
+    }
+
+    *(uint32_t*)(0x20000000 + (512 << 10) - 8) = 0x383da910; // magic3
+    watchdog_enable(100, true);
+    while(1);
+    __unreachable();
 }
 
 bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     draw_text("[ Loading... ]", 1, 0, 10, 1);
     sleep_ms(500);
     if (flash_file(pathname)) {
-        draw_text("[ Unexpected target offset... ]", 1, 0, 10, 1);
-        sleep_ms(5000);
-        while(1);
+        draw_text("[ UF2 rejected or write failed ]", 1, 0, 12, 1);
+        sleep_ms(2500);
+        return false;
     }
     return true;
 }
@@ -813,7 +963,10 @@ static void before_main(void) {
          *(uint32_t*)(0x20000000 + (512 << 10) - 8) == 0x383da910       // magic 3 (enter to target)
     ) {
         *(uint32_t*)(0x20000000 + (512 << 10) - 8) = 0; // cleanup magic 3 (expected to be set each time, if required)
-        if (((uint32_t*)ZERO_BLOCK_ADDRESS)[1023] == 0x3836d91b) {  // magic 5
+        const uint32_t marker = ((const uint32_t*)ZERO_BLOCK_ADDRESS)[1023];
+        if (marker != 0x3836d91a && marker != 0x3836d91b)
+            return; // no valid archived application; stay in the launcher
+        if (marker == 0x3836d91b) {  // magic 5
             asm volatile (
                 "mov r0, %[start]\n"
                 "ldr r1, =%[vtable]\n"

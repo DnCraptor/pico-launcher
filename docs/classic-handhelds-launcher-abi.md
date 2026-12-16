@@ -1,0 +1,63 @@
+# Classic Handhelds resident launcher: P1
+
+Scope: pico-launcher, pico-gameboy, pico-wonderswan, pico-gamate, pico-watara.
+No SDK integration. The existing resident flash layout and boot protocol remain
+unchanged. P1 is implemented for the current RP2350 ARM launcher.
+
+## Image contract
+
+* XIP loader region: `0x10FC0000..0x10FFFFFF` (256 KiB).
+* Archived application header (ZERO_BLOCK): `0x10FBF000..0x10FBFFFF` (4 KiB).
+* Physical flash is discovered from the JEDEC ID. These logical addresses alias
+  the last 260 KiB on supported power-of-two devices. Ordinary UF2 blocks must
+  remain below `physical_size - 260 KiB`; no lower alias may be programmed.
+* The flasher accepts one SDK-style, ascending, 256-byte-page RP2350 ARM
+  image, with the separate picotool absolute workaround block ignored. The
+  board-suffix legacy format retains its 64 KiB image base. Family-less UF2
+  is accepted for legacy compatibility. Sparse pages in touched sectors are
+  filled with 0xFF. UF2 metadata, vectors, bounds and completeness are checked
+  before any erase. Unknown JEDEC densities and conflicting images are rejected.
+* Pages in the logical upper 260 KiB are skipped only when the incoming
+  application has an explicit `CH_LAUNCHER_CAP_BUNDLED_HIGH` descriptor.
+  Otherwise reject the entire image before erasing anything: MOS or another
+  high-flash application must not be silently installed without its upper code.
+  The original ZERO_BLOCK archival operation is the only deliberate write to
+  the reserved area. Use USB for full replacement of the resident loader.
+* Standalone application packages for deferred installation should embed the
+  resident image as ordinary low-flash data rather than emitting high pages.
+  They do not need the BUNDLED_HIGH flag.
+
+## Provisional application descriptor (ABI 1)
+
+See `src/launcher_abi.h`. Little-endian 32-bit fields. The descriptor lives
+at application base + 0xF00 (`0x10000F00` for the normal image,
+`0x10010F00` for the old 64 KiB image). The integration linker script must
+reserve this page and verify that boot metadata fits before it; the final
+word of the sector remains reserved for the old ZERO_BLOCK marker.
+
+`CAP_MENU`, menu entry and associations are reserved for the next iteration.
+They describe application-context data, not callable launcher-context functions.
+The resident code must never call application functions before application
+startup. P1 uses the descriptor only for the high-block policy. Boot/menu
+handoff, an explicit UF2 request protocol and association layout will be tested
+with pico-gameboy before porting them to the other three emulators.
+
+## Deferred installation (not implemented in P1)
+
+Install the original linked resident image only after standalone boot has
+been positively identified. Never replace the high region while running
+under MOS or Kickstarter. Distinguish execution mode from stale signatures
+in flash. Preserve the existing archived application boot/vector protocol.
+The RP2040 boot2 mechanism and installer are separate follow-up work.
+
+## Tests
+
+Host policy test:
+
+```
+c++ -std=c++17 -Wall -Wextra -Werror tests/uf2_policy_test.cpp -o /tmp/uf2_policy_test
+/tmp/uf2_policy_test
+```
+
+On hardware, first test existing ordinary UF2 switching with a known-good
+USB recovery image available. P1 does not claim atomicity across power loss.
