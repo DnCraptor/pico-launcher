@@ -1,0 +1,96 @@
+#include "resident_services.h"
+#include <pico.h>
+#include <hardware/clocks.h>
+#include <hardware/flash.h>
+#include "nespad.h"
+#include "ff.h"
+#include "uf2_policy.h"
+extern "C" {
+#include "ps2.h"
+#include "ui/ui_input.h"
+}
+
+namespace ch_services { volatile uint32_t input; }
+using ch_services::input;
+
+static FATFS volume;
+static bool mounted;
+static bool input_initialized;
+static bool gamepad_ready;
+static uint8_t gamepad_core;
+
+void ch_services_input_init(void) {
+    if (input_initialized) return;
+    keyboard_init();
+    gamepad_ready = nespad_begin(clock_get_hz(clk_sys) / 1000,
+                                 NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
+    input_initialized = true;
+}
+
+void ch_services_keyboard_poll(void) {
+#ifdef HID
+    if (input_initialized) keyboard_task();
+#endif
+}
+
+void ch_services_gamepad_poll(void) {
+    if (gamepad_ready && get_core_num() == gamepad_core) nespad_read();
+}
+
+void ch_services_gamepad_use_core1(void) {
+    gamepad_core = 1;
+}
+
+bool ch_services_sd_mount(void) {
+    if (mounted) return true;
+    if (f_mount(&volume, "SD", 1) == FR_OK) {
+        mounted = true;
+        return true;
+    }
+    // A failed immediate mount may still register the FATFS work area.
+    f_mount(nullptr, "SD", 0);
+    return false;
+}
+
+bool ch_services_sd_unmount(void) {
+    if (!mounted) return true;
+    if (f_mount(nullptr, "SD", 0) != FR_OK) return false;
+    mounted = false;
+    return true;
+}
+
+uint32_t ch_services_flash_capacity_locked(void) {
+    const uint8_t tx[4] = {0x9f, 0, 0, 0};
+    uint8_t rx[4] = {};
+    flash_do_cmd(tx, rx, sizeof(tx));
+    return uf2_policy::capacity(rx[1], rx[2], rx[3]);
+}
+extern "C" {
+bool __time_critical_func(handleScancode)(const uint32_t ps2scancode) {
+    if (!ps2scancode)
+        return true;
+
+    ui_input_handle_scancode(ps2scancode);
+    if (ui_input_is_blocked()) {
+        input = 0;
+        return true;
+    }
+    // ps2kbd reports XT set-1 make/break codes. Extended keys keep the E0
+    // prefix in the upper byte (E050/E0D0), while the launcher uses only the
+    // normalized low-byte code (50). Keep input as the current key state:
+    // set it on make and clear it only on the matching break.
+    const uint8_t raw_scancode = (uint8_t)ps2scancode;
+    const uint8_t scancode = raw_scancode & 0x7F;
+
+    // Keep the launcher's existing held-key model while the viewer/editor use
+    // the event queue. Clear only the release of the currently active key.
+    if (raw_scancode & 0x80) {
+        if (input == scancode)
+            input = 0;
+    } else {
+        input = scancode;
+    }
+
+    return true;
+}
+}

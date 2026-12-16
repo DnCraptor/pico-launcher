@@ -11,10 +11,7 @@
 #include "ui/ui_footer.h"
 #include "ui/ui_input.h"
 #include "ui/ui_widgets.h"
-
-#ifdef HID
-#include "ps2.h"
-#endif
+#include "resident_services.h"
 
 #define VIEWER_FIRST_ROW 1u
 #define VIEWER_STATUS_ROW (TEXTMODE_ROWS - 2u)
@@ -136,9 +133,7 @@ static void draw_viewer(FIL *file, const char *path, FSIZE_t top_offset, FSIZE_t
 }
 
 static void viewer_input_task(void) {
-#ifdef HID
-    keyboard_task();
-#endif
+    ch_services_keyboard_poll();
 }
 
 bool file_viewer_run(const char *path) {

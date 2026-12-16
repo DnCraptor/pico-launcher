@@ -12,10 +12,7 @@
 #include "ui/ui_footer.h"
 #include "ui/ui_input.h"
 #include "ui/ui_widgets.h"
-
-#ifdef HID
-#include "ps2.h"
-#endif
+#include "resident_services.h"
 
 #define EDITOR_FIRST_ROW 1u
 #define EDITOR_STATUS_ROW (TEXTMODE_ROWS - 2u)
@@ -41,9 +38,7 @@ typedef struct editor_state {
 } editor_state_t;
 
 static void editor_input_task(void) {
-#ifdef HID
-    keyboard_task();
-#endif
+    ch_services_keyboard_poll();
 }
 
 static bool document_rebuild_lines(editor_document_t *document);

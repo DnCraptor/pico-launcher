@@ -17,9 +17,9 @@ void ui_browser_draw_header(const char *title) {
     const uint32_t rows = ui_video_rows();
     const char *badge = "";
     switch (storage_services) {
-        case CH_UI_STORAGE_FLASH: badge = "FLASH"; break;
-        case CH_UI_STORAGE_PSRAM: badge = "PSRAM"; break;
-        case CH_UI_STORAGE_FLASH | CH_UI_STORAGE_PSRAM: badge = "FLASH/PSRAM"; break;
+        case CH_UI_STORAGE_FLASH: badge = "[FLASH]"; break;
+        case CH_UI_STORAGE_PSRAM: badge = "[PSRAM]"; break;
+        case CH_UI_STORAGE_FLASH | CH_UI_STORAGE_PSRAM: badge = "[FLASH/PSRAM]"; break;
     }
     if (!*badge) {
         ui_draw_box(title, 0, 0, cols, rows - 1u);

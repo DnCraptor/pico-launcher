@@ -28,8 +28,8 @@ extern "C" {
 #include "nespad.h"
 #include "uf2_policy.h"
 #include "launcher_handoff_hw.h"
+#include "resident_services.h"
 
-static FATFS fs;
 semaphore vga_start_semaphore;
 #define DISP_WIDTH (320)
 #define DISP_HEIGHT (240)
@@ -55,37 +55,7 @@ typedef struct UF2_Block_t {
 uint16_t SCREEN[TEXTMODE_ROWS][TEXTMODE_COLS];
 
 
-static uint32_t input;
-
-extern "C" {
-bool __time_critical_func(handleScancode)(const uint32_t ps2scancode) {
-    if (!ps2scancode)
-        return true;
-
-    ui_input_handle_scancode(ps2scancode);
-    if (ui_input_is_blocked()) {
-        input = 0;
-        return true;
-    }
-    // ps2kbd reports XT set-1 make/break codes. Extended keys keep the E0
-    // prefix in the upper byte (E050/E0D0), while the launcher uses only the
-    // normalized low-byte code (50). Keep input as the current key state:
-    // set it on make and clear it only on the matching break.
-    const uint8_t raw_scancode = (uint8_t)ps2scancode;
-    const uint8_t scancode = raw_scancode & 0x7F;
-
-    // Keep the launcher's existing held-key model while the viewer/editor use
-    // the event queue. Clear only the release of the currently active key.
-    if (raw_scancode & 0x80) {
-        if (input == scancode)
-            input = 0;
-    } else {
-        input = scancode;
-    }
-
-    return true;
-}
-}
+using ch_services::input;
 
 void __time_critical_func(render_core)() {
     multicore_lockout_victim_init();
@@ -117,7 +87,7 @@ void __time_critical_func(render_core)() {
 #endif
         // Every 5th frame
         if (tick >= last_input_tick + frame_tick * 5) {
-            nespad_read();
+            ch_services_gamepad_poll();
             last_input_tick = tick;
         }
         tick = time_us_64();
@@ -130,14 +100,6 @@ void __time_critical_func(render_core)() {
 
 static_assert(sizeof(UF2_Block_t) == 512, "UF2 block size");
 
-// Do not use PICO_FLASH_SIZE_BYTES: this build deliberately uses 16 MiB XIP
-// even when the physical chip is smaller. Call with the other core locked out.
-static uint32_t read_flash_capacity() {
-    const uint8_t tx[4] = {0x9f, 0, 0, 0};
-    uint8_t rx[4] = {};
-    flash_do_cmd(tx, rx, sizeof(tx));
-    return uf2_policy::capacity(rx[1], rx[2], rx[3]);
-}
 
 enum class sector_result { end, ok, error };
 
@@ -286,12 +248,17 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
 
     const bool e_old = isExecutableOld(pathname);
     const uint32_t image_offset = e_old ? (64ul << 10) : 0;
-    // One sector is bigger than some configured core0 stacks.
-    static uint8_t buffer[FLASH_SECTOR_SIZE] __aligned(4);
+    // Allocate only during programming; never allocate while XIP is disabled.
+    std::unique_ptr<uint32_t[]> sector(new (std::nothrow) uint32_t[FLASH_SECTOR_SIZE / sizeof(uint32_t)]);
+    if (!sector) {
+        f_close(&file);
+        return true;
+    }
+    auto *buffer = reinterpret_cast<uint8_t *>(sector.get());
 
     multicore_lockout_start_blocking();
     uint32_t ints = save_and_disable_interrupts();
-    const uint32_t flash_size = read_flash_capacity();
+    const uint32_t flash_size = ch_services_flash_capacity_locked();
     restore_interrupts(ints);
     multicore_lockout_end_blocking();
 
@@ -566,7 +533,7 @@ static void browser_help(void) {
             redraw = false;
         }
 #ifdef HID
-        keyboard_task();
+        ch_services_keyboard_poll();
 #endif
         ui_key_event_t event;
         while (ui_input_poll(&event)) {
@@ -600,7 +567,7 @@ static bool browser_confirm(const char *title, const char *line1, const char *li
 
     while (true) {
 #ifdef HID
-        keyboard_task();
+        ch_services_keyboard_poll();
 #endif
         ui_key_event_t event;
         while (ui_input_poll(&event)) {
@@ -679,7 +646,7 @@ void __not_in_flash_func(filebrowser)() {
         return result == FR_OK && close_result == FR_OK;
     };
 
-    if (FR_OK != f_mount(&fs, "SD", 1)) {
+    if (!ch_services_sd_mount()) {
         draw_text("SD Card not inserted or SD Card error!", 0, 2, 12, 0);
         draw_text("Insert some FAT32 card and reboot...", 0, 3, 12, 0);
         while (true);
@@ -698,12 +665,12 @@ void __not_in_flash_func(filebrowser)() {
 
         while (true) {
 #ifdef HID
-            keyboard_task();
+            ch_services_keyboard_poll();
 #endif
             sleep_ms(1);
 #ifdef HID
             for (int i = 0; i < 99; ++i) {
-                keyboard_task();
+                ch_services_keyboard_poll();
                 sleep_ms(1);
             }
 #else
@@ -819,6 +786,13 @@ void __not_in_flash_func(filebrowser)() {
 
                 sleep_ms(500);
 
+                // The PC owns the card until safe eject. No stale FAT cache.
+                if (!ch_services_sd_unmount()) {
+                    ui_message_box("USB", "Unable to unmount SD", nullptr, 30, 12, 1);
+                    sleep_ms(1000);
+                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    continue;
+                }
                 init_pico_usb_drive();
 
                 while (!tud_msc_ejected()) {
@@ -826,6 +800,11 @@ void __not_in_flash_func(filebrowser)() {
                 }
 
                 pico_usb_drive_finish_eject();
+                if (!ch_services_sd_mount()) {
+                    ui_message_box("USB", "Unable to remount SD", nullptr, 30, 12, 1);
+                    sleep_ms(1500);
+                    return;
+                }
                 debounce = true;
                 break;
             }
@@ -1076,6 +1055,7 @@ static void start_browser_video(void) {
     if (started)
         return;
     sem_init(&vga_start_semaphore, 0, 1);
+    ch_services_gamepad_use_core1();
     multicore_launch_core1(render_core);
     sem_release(&vga_start_semaphore);
     sleep_ms(250);
@@ -1108,28 +1088,26 @@ int main() {
 
     // Core1 has not been started yet. Probe the same service used by UF2.
     const uint32_t ints = save_and_disable_interrupts();
-    const bool flash_ready = read_flash_capacity() != 0;
+    const bool flash_ready = ch_services_flash_capacity_locked() != 0;
     restore_interrupts(ints);
     ui_browser_set_storage_services(flash_ready ? CH_UI_STORAGE_FLASH : 0u);
     // PSRAM is not initialized by this launcher yet. Do not advertise it.
 
-    keyboard_init();
-    //keyboard_send(0xFF);
-    nespad_begin(clock_get_hz(clk_sys) / 1000, NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
+    ch_services_input_init();
 
     if (ch_handoff_pending() == CH_HANDOFF_FLASH) {
         const uint32_t expected_hash = watchdog_hw->scratch[2];
         ch_handoff_clear(); // single shot, before mounting or writing flash
         static char path[256];
         start_browser_video();
-        if (FR_OK == f_mount(&fs, "SD", 1)) {
+        if (ch_services_sd_mount()) {
             if (read_flash_request(path, expected_hash))
                 load_firmware(path); // success resets; failure returns
             else {
                 draw_text("[ Invalid UF2 request ]", 1, 0, 12, 1);
                 sleep_ms(2500);
             }
-            f_mount(0, "SD", 1);
+            ch_services_sd_unmount();
         }
         // Failure must expose the stock browser, not re-enter the app menu.
         filebrowser();
@@ -1145,21 +1123,21 @@ int main() {
                 && ((uint32_t*)ZERO_BLOCK_ADDRESS)[1023] != 0x3836d91b; // MAGIC 5
     }
     
-    if (FR_OK == f_mount(&fs, "SD", 1)) {
+    if (ch_services_sd_mount()) {
         static FIL f;
         if (f_open(&f, "/.firmware", FA_READ) == FR_OK) {
             f_close(&f);
         } else {
             magic = true; // we have no SD card marker (may be removed to force pass into UI)
         }
-        f_mount(0, "SD", 1); // unmount
+        ch_services_sd_unmount();
     } // else no-sdcard mode
 
     for (int i = 20; i--;) {
-        nespad_read();
+        ch_services_gamepad_poll();
 #ifdef HID
         for (int j = 0; j < 50; ++j) {
-            keyboard_task();
+            ch_services_keyboard_poll();
             sleep_ms(1);
         }
 #else
