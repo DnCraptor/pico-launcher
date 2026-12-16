@@ -49,6 +49,19 @@ def decode(blob):
         raise ValueError("service table does not match descriptor")
     if len(api_data) != 48 or struct.unpack_from("<4I", api_data) != (0x56534843, 1, 48, 1):
         raise ValueError("unsupported service table")
+    if ".resident_video_layout" in secs:
+        video_addr, video_data = secs[".resident_video_layout"]
+        if video_addr != 0x10FC00B4 or len(video_data) != 48:
+            raise ValueError("invalid fallback layout address/size")
+        words = struct.unpack("<12I", video_data)
+        if words[:4] != (0x44564843, 1, 48, 1):
+            raise ValueError("unsupported fallback layout")
+        for i, name in enumerate(("data", "bss", "scratch_x", "scratch_y")):
+            first, last = words[4+2*i:6+2*i]
+            if not p[name+"_start"] <= first <= last <= p[name+"_end"]:
+                raise ValueError("fallback range outside " + name)
+            p["fallback_"+name+"_start"] = first
+            p["fallback_"+name+"_end"] = last
     return p
 
 
@@ -68,6 +81,12 @@ def report(p):
     total += span("Scratch X static", "scratch_x_start", "scratch_x_end")
     total += span("Scratch Y static", "scratch_y_start", "scratch_y_end")
     print(f"Static reserved span total: {total} B (includes fallback video and alignment)")
+    if "fallback_data_start" in p:
+        fallback = 0
+        for name in ("data", "bss", "scratch_x", "scratch_y"):
+            fallback += span("  fallback " + name, "fallback_"+name+"_start", "fallback_"+name+"_end")
+        print(f"Fallback object subranges: {fallback} B (still in local CRT)")
+        print("Not included: lazy framebuffer, driver heap allocations, shared SDK dependencies.")
     span("Standalone core1 stack", "stack1_bottom", "stack1_top")
     span("Standalone core0 stack", "stack0_bottom", "stack0_top")
     span("Standalone heap limits", "heap_start", "heap_limit")

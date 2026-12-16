@@ -87,6 +87,25 @@ SECTIONS
     .resident_service_api : {
         KEEP(*(.ch_service_api))
     } > FLASH
+    /* Fallback-only object contributions. These subranges are still included
+       in the standalone CRT's normal copy/zero spans. They are not a cross-
+       image allocation contract. Shared SDK dependencies are not included. */
+    .resident_video_layout : {
+        LONG(0x44564843) /* CHVD */
+        LONG(1)
+        LONG(48)
+        LONG(1) /* INCLUDED_IN_LOCAL_CRT */
+        LONG(__fallback_data_start__)
+        LONG(__fallback_data_end__)
+        LONG(__fallback_bss_start__)
+        LONG(__fallback_bss_end__)
+        LONG(__fallback_scratch_x_start__)
+        LONG(__fallback_scratch_x_end__)
+        LONG(__fallback_scratch_y_start__)
+        LONG(__fallback_scratch_y_end__)
+    } > FLASH
+    ASSERT(ADDR(.resident_video_layout) == ORIGIN(FLASH) + 180, "fallback manifest moved")
+    ASSERT(SIZEOF(.resident_video_layout) == 48, "fallback manifest size changed")
     ASSERT(ADDR(.resident_runtime) == ORIGIN(FLASH) + 24, "resident runtime moved")
     ASSERT(SIZEOF(.resident_runtime) == 108, "resident runtime size changed")
     ASSERT(ADDR(.resident_service_api) == ORIGIN(FLASH) + 132, "resident service API moved")
@@ -209,6 +228,18 @@ SECTIONS
         __data_start__ = .;
         *(vtable)
 
+        . = ALIGN(4);
+        __fallback_data_start__ = .;
+        *fallback_video.cpp.o(.time_critical* .data* .sdata*)
+        *hdmi.c.o(.time_critical* .data* .sdata*)
+        *vga.c.o(.time_critical* .data* .sdata*)
+        *st7789.c.o(.time_critical* .data* .sdata*)
+        *tv.c.o(.time_critical* .data* .sdata*)
+        *tv-software.c.o(.time_critical* .data* .sdata*)
+        *graphics.c.o(.time_critical* .data* .sdata*)
+        . = ALIGN(4);
+        __fallback_data_end__ = .;
+
         *(.time_critical*)
 
         /* remaining .text and .rodata; i.e. stuff we exclude above because we want it in RAM */
@@ -258,6 +289,17 @@ SECTIONS
         . = ALIGN(4);
         __tbss_end = .;
 
+        __fallback_bss_start__ = .;
+        *fallback_video.cpp.o(.bss* .sbss* COMMON)
+        *hdmi.c.o(.bss* .sbss* COMMON)
+        *vga.c.o(.bss* .sbss* COMMON)
+        *st7789.c.o(.bss* .sbss* COMMON)
+        *tv.c.o(.bss* .sbss* COMMON)
+        *tv-software.c.o(.bss* .sbss* COMMON)
+        *graphics.c.o(.bss* .sbss* COMMON)
+        . = ALIGN(4);
+        __fallback_bss_end__ = .;
+
         *(SORT_BY_ALIGNMENT(SORT_BY_NAME(.bss*)))
         *(COMMON)
         PROVIDE(__global_pointer$ = . + 2K);
@@ -279,6 +321,16 @@ SECTIONS
     /* Start and end symbols must be word-aligned */
     .scratch_x : {
         __scratch_x_start__ = .;
+        __fallback_scratch_x_start__ = .;
+        *fallback_video.cpp.o(.scratch_x.*)
+        *hdmi.c.o(.scratch_x.*)
+        *vga.c.o(.scratch_x.*)
+        *st7789.c.o(.scratch_x.*)
+        *tv.c.o(.scratch_x.*)
+        *tv-software.c.o(.scratch_x.*)
+        *graphics.c.o(.scratch_x.*)
+        . = ALIGN(4);
+        __fallback_scratch_x_end__ = .;
         *(.scratch_x.*)
         . = ALIGN(4);
         __scratch_x_end__ = .;
@@ -287,6 +339,16 @@ SECTIONS
 
     .scratch_y : {
         __scratch_y_start__ = .;
+        __fallback_scratch_y_start__ = .;
+        *fallback_video.cpp.o(.scratch_y.*)
+        *hdmi.c.o(.scratch_y.*)
+        *vga.c.o(.scratch_y.*)
+        *st7789.c.o(.scratch_y.*)
+        *tv.c.o(.scratch_y.*)
+        *tv-software.c.o(.scratch_y.*)
+        *graphics.c.o(.scratch_y.*)
+        . = ALIGN(4);
+        __fallback_scratch_y_end__ = .;
         *(.scratch_y.*)
         . = ALIGN(4);
         __scratch_y_end__ = .;

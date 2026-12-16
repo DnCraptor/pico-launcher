@@ -30,8 +30,8 @@ extern "C" {
 #include "launcher_handoff_hw.h"
 #include "resident_services.h"
 #include "resident_api.h"
+#include "fallback_video.h"
 
-semaphore vga_start_semaphore;
 #define DISP_WIDTH (320)
 #define DISP_HEIGHT (240)
 
@@ -53,51 +53,7 @@ typedef struct UF2_Block_t {
 } UF2_Block_t;
 
 
-uint16_t SCREEN[TEXTMODE_ROWS][TEXTMODE_COLS];
-
-
 using ch_services::input;
-
-void __time_critical_func(render_core)() {
-    multicore_lockout_victim_init();
-    graphics_init();
-
-    const auto buffer = (uint8_t *)SCREEN;
-
-    graphics_set_bgcolor(0x000000);
-    graphics_set_offset(0, 0);
-    graphics_set_mode(TEXTMODE_DEFAULT);
-    graphics_set_buffer(buffer, TEXTMODE_COLS, TEXTMODE_ROWS);
-    graphics_set_textbuffer(buffer);
-    clrScr(1);
-
-    sem_acquire_blocking(&vga_start_semaphore);
-    // 60 FPS loop
-#define frame_tick (16666)
-    uint64_t tick = time_us_64();
-#ifdef TFT
-    uint64_t last_renderer_tick = tick;
-#endif
-    uint64_t last_input_tick = tick;
-    while (true) {
-#ifdef TFT
-        if (tick >= last_renderer_tick + frame_tick) {
-            refresh_lcd();
-            last_renderer_tick = tick;
-        }
-#endif
-        // Every 5th frame
-        if (tick >= last_input_tick + frame_tick * 5) {
-            ch_services_gamepad_poll();
-            last_input_tick = tick;
-        }
-        tick = time_us_64();
-
-        tight_loop_contents();
-    }
-
-    __unreachable();
-}
 
 static_assert(sizeof(UF2_Block_t) == 512, "UF2 block size");
 
@@ -1052,15 +1008,13 @@ const uint8_t erase_blok[4096]
     __attribute__((section(".erase_block"), used)) = { 0 };
 
 static void start_browser_video(void) {
-    static bool started = false;
-    if (started)
-        return;
-    sem_init(&vga_start_semaphore, 0, 1);
-    ch_services_gamepad_use_core1();
-    multicore_launch_core1(render_core);
-    sem_release(&vga_start_semaphore);
-    sleep_ms(250);
-    started = true;
+    // Standalone fallback only. Application-owned video does not use this path.
+    if (!ch_fallback_video_start()) {
+        // No framebuffer, hence no safe UI for reporting allocation failure.
+        // No flash has been modified; leave USB recovery available.
+        reset_usb_boot(0, 0);
+        while (true) tight_loop_contents();
+    }
 }
 
 /* Called with SD mounted. Consume the file even on malformed input; the
