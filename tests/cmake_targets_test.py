@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Configure-only tests of the CMake source-target builder with SDK stubs.
+
+No hardware SDK/toolchain or firmware compilation is simulated. The tests
+exercise target ownership, pin definitions, source selection and scope.
+"""
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = '''src/main.cpp src/fallback_video.cpp src/ui/ui_video.c
+ drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
+ drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio
+ drivers/nespad/nespad.cpp drivers/graphics/graphics.c
+ drivers/ps2kbd/ps2.cpp drivers/ps2kbd/ps2kbd_mrmltr.cpp
+ drivers/ps2kbd/ps2kbd_mrmltr.pio drivers/ps2kbd/ps2kbd_mrmltr2.pio
+ drivers/ps2/ps2.c drivers/usbhost/hid_app.cpp drivers/usb/usb.c
+ drivers/hdmi/hdmi.c drivers/vga-nextgen/vga.c drivers/tv/tv.c
+ drivers/tv-software/tv-software.c drivers/st7789/st7789.c drivers/st7789/st7789.pio'''.split()
+SDK = '''
+function(pico_sdk_init)
+    if(TARGET pico_stdlib)
+        message(FATAL_ERROR "SDK initialized twice")
+    endif()
+    foreach(lib pico_runtime pico_stdlib hardware_pio hardware_clocks hardware_spi
+                hardware_dma pico_multicore hardware_flash tinyusb_board tinyusb_host tinyusb_device)
+        add_library(${lib} INTERFACE)
+    endforeach()
+endfunction()
+function(pico_set_linker_script target script)
+    if(NOT EXISTS "${script}")
+        message(FATAL_ERROR "Missing linker script")
+    endif()
+    set_property(TARGET ${target} PROPERTY TEST_LINKER_SCRIPT "${script}")
+endfunction()
+function(pico_generate_pio_header target)
+    cmake_parse_arguments(P "" "OUTPUT_DIR" "" ${ARGN})
+    foreach(pio IN LISTS P_UNPARSED_ARGUMENTS)
+        if(NOT EXISTS "${pio}")
+            message(FATAL_ERROR "Missing PIO source ${pio}")
+        endif()
+        get_filename_component(name "${pio}" NAME)
+        if(NOT P_OUTPUT_DIR MATCHES "/ch_launcher/${target}/pio$")
+            message(FATAL_ERROR "PIO output not isolated")
+        endif()
+        add_custom_target(${target}_${name}_test)
+        add_dependencies(${target} ${target}_${name}_test)
+    endforeach()
+endfunction()
+function(pico_set_program_name target name)
+endfunction()
+function(pico_set_program_version target version)
+endfunction()
+function(pico_enable_stdio_uart target enabled)
+endfunction()
+function(pico_enable_stdio_usb target enabled)
+endfunction()
+function(pico_add_extra_outputs target)
+    set_property(TARGET ${target} PROPERTY TEST_EXTRA_OUTPUTS TRUE)
+    get_target_property(name ${target} OUTPUT_NAME)
+    if(NOT name STREQUAL EXPECTED_NAME)
+        message(FATAL_ERROR "Wrong standalone name: ${name}, expected ${EXPECTED_NAME}")
+    endif()
+    get_target_property(out ${target} RUNTIME_OUTPUT_DIRECTORY)
+    if(NOT out STREQUAL "${CMAKE_SOURCE_DIR}/bin/${CMAKE_BUILD_TYPE}")
+        message(FATAL_ERROR "Wrong standalone output path: ${out}")
+    endif()
+endfunction()
+'''
+PARENT = '''cmake_minimum_required(VERSION 3.22)
+project(parent C CXX ASM)
+include(launcher/pico_sdk_import.cmake)
+set(PICO_PLATFORM rp2350-arm-s)
+set(PICO_BOARD murmulator2)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/parent-bin")
+set(HID OFF)
+set(HDMI OFF)
+pico_sdk_init()
+foreach(lib fatfs sdcard graphics nespad ps2 ps2kbd hdmi st7789 tv tv-software vga-nextgen)
+    add_library(${lib} INTERFACE)
+endforeach()
+add_subdirectory(launcher EXCLUDE_FROM_ALL)
+if(TARGET launcher OR NOT PICO_BOARD STREQUAL "murmulator2" OR HID OR HDMI)
+    message(FATAL_ERROR "Registration affected parent")
+endif()
+if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY STREQUAL "${CMAKE_BINARY_DIR}/parent-bin")
+    message(FATAL_ERROR "Registration changed parent output directory")
+endif()
+if(BAD_PLATFORM)
+    set(PICO_PLATFORM rp2040)
+    ch_launcher_add_resident(bad PROFILE m2p2 VIDEO VGA HID OFF)
+endif()
+if(BAD_PROFILE)
+    ch_launcher_add_resident(bad PROFILE PCp2 VIDEO VGA HID OFF)
+endif()
+if(BAD_HID)
+    ch_launcher_add_resident(bad PROFILE m2p2 VIDEO VGA HID wrong)
+endif()
+foreach(profile m1p2 m2p2 z0p2 PCp2)
+    foreach(video HDMI VGA TV TV-SOFT TFT-ST7789 TFT-ILI9341)
+        if(profile STREQUAL "PCp2" AND NOT video STREQUAL "HDMI")
+            continue()
+        endif()
+        foreach(hid ON OFF)
+            set(target "r_${profile}_${video}_${hid}")
+            ch_launcher_add_resident(${target} PROFILE ${profile} VIDEO ${video} HID ${hid})
+            get_target_property(src ${target} SOURCES)
+            get_target_property(def ${target} COMPILE_DEFINITIONS)
+            get_target_property(libs ${target} LINK_LIBRARIES)
+            get_target_property(linker ${target} TEST_LINKER_SCRIPT)
+            if(NOT linker MATCHES "/ch_launcher/${target}/memmap.ld$")
+                message(FATAL_ERROR "Shared linker script")
+            endif()
+            foreach(lib fatfs sdcard graphics nespad ps2 ps2kbd hdmi st7789 tv tv-software vga-nextgen)
+                if(lib IN_LIST libs)
+                    message(FATAL_ERROR "Generic driver target leaked: ${lib}")
+                endif()
+            endforeach()
+            if(NOT "DEP_EXT=\\\"${profile}\\\"" IN_LIST def OR NOT "PICO_FLASH_SIZE_BYTES=16777216" IN_LIST def)
+                message(FATAL_ERROR "Wrong profile ${def}")
+            endif()
+            if(hid)
+                if(NOT "HID=1" IN_LIST def OR NOT "tinyusb_host" IN_LIST libs OR "tinyusb_device" IN_LIST libs)
+                    message(FATAL_ERROR "Incorrect HID configuration")
+                endif()
+                if(NOT src MATCHES "/usbhost/hid_app.cpp" OR src MATCHES "/usb/usb.c")
+                    message(FATAL_ERROR "Incorrect HID sources")
+                endif()
+            else()
+                if("HID=1" IN_LIST def OR "tinyusb_host" IN_LIST libs OR NOT "tinyusb_device" IN_LIST libs)
+                    message(FATAL_ERROR "Incorrect PS/2 configuration")
+                endif()
+            endif()
+            if(video STREQUAL "TV-SOFT")
+                set(vdef SOFTTV)
+                set(vsrc tv-software/tv-software.c)
+            elseif(video MATCHES "^TFT-")
+                set(vdef TFT)
+                set(vsrc st7789/st7789.c)
+            elseif(video STREQUAL "VGA")
+                set(vdef VGA)
+                set(vsrc vga-nextgen/vga.c)
+            elseif(video STREQUAL "HDMI")
+                set(vdef HDMI)
+                set(vsrc hdmi/hdmi.c)
+            else()
+                set(vdef TV)
+                set(vsrc tv/tv.c)
+            endif()
+            if(NOT vdef IN_LIST def OR NOT src MATCHES "/${vsrc}")
+                message(FATAL_ERROR "Wrong video selection ${video}")
+            endif()
+        endforeach()
+    endforeach()
+endforeach()
+'''
+
+
+def configure(source, build, *args, error=None):
+    result = subprocess.run(['cmake', '-S', str(source), '-B', str(build), *args],
+                            capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    if error is None:
+        assert result.returncode == 0, output
+    else:
+        assert result.returncode != 0 and error in output, output
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        launcher = base / 'parent' / 'launcher'
+        launcher.mkdir(parents=True)
+        shutil.copy(ROOT / 'CMakeLists.txt', launcher)
+        shutil.copytree(ROOT / 'cmake', launcher / 'cmake')
+        (launcher / 'memmap.ld.in').write_text('/* linker stub */\n')
+        (launcher / 'pico_sdk_import.cmake').write_text(SDK + '\nif(NOT PICO_PLATFORM)\nset(PICO_PLATFORM rp2350-arm-s)\nendif()\n')
+        for source in SOURCES:
+            path = launcher / source
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (launcher.parent / 'CMakeLists.txt').write_text(PARENT)
+        configure(launcher.parent, base / 'parent-build')
+        configure(launcher.parent, base / 'bad-platform', '-DBAD_PLATFORM=ON', error='requires RP2350 ARM secure')
+        configure(launcher.parent, base / 'bad-profile', '-DBAD_PROFILE=ON', error='PCp2 requires HDMI')
+        configure(launcher.parent, base / 'bad-hid', '-DBAD_HID=ON', error='Specify HID explicitly')
+        for i, (name, args) in enumerate([
+            ('m2p2-uf2-launcher-HDMI-HID', []),
+            ('m1p2-uf2-launcher-VGA', ['-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
+            ('z0p2-uf2-launcher-TFT-ILI9341-HID', ['-DZERO2=ON', '-DTFT=ON', '-DILI9341=ON']),
+            ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PC=ON']),
+            ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DHDMI=OFF', '-DSOFTTV=ON']),
+            ('m2p2-uf2-launcher-TV-HID', ['-DHDMI=OFF', '-DTV=ON']),
+        ]):
+            configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
+                      f'-DEXPECTED_NAME={name}', *args)
+    print('CMake configure-only tests passed (38 embedded target combinations, six standalone configurations, three rejection cases).')
+
+
+if __name__ == '__main__':
+    main()
