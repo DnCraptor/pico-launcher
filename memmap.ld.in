@@ -125,7 +125,7 @@ SECTIONS
     */
     .xip_hdr : {
         __logical_binary_start = .;
-        KEEP(*(.vectors))
+        @CH_BOOT_VECTOR_INPUT@
         KEEP(*(.binary_info_header))
         __binary_info_header_end = .;
         KEEP(*(.embedded_block))     /* тут должен лежать IMAGE_DEF */
@@ -139,6 +139,7 @@ SECTIONS
 
     .text : {
         KEEP(*(.reset))              /* reset handler */
+        @CH_HIGH_SDK_VECTOR_INPUT@
         /* TODO revisit this now memset/memcpy/float in ROM */
         /* bit of a hack right now to exclude all floating point and time critical (e.g. memset, memcpy) code from
          * FLASH ... we will include any thing excluded here in .data below by default */

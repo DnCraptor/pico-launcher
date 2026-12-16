@@ -1,6 +1,6 @@
 /* Experimental interrupt vector source for Pico SDK 2.2.0, RP2350 ARM.
- * Do not move the SDK .vectors or alter its boot metadata/reset entry.
- * The first two words are filled separately by the runtime hook. */
+ * In HIGHVEC the first two words are filled by the runtime hook.
+ * RESET_STUB includes this source separately to emit the low boot table. */
 #include "pico.h"
 #include "pico/asm_helper.S"
 #include "pico/platform/cpu_regs.h"
@@ -11,12 +11,20 @@
 #include "pico/bootrom.h"
 
 pico_default_asm_setup
+#ifdef CH_EMIT_LOW_BOOT_VECTORS
+.section .ch_boot_vectors, "a", %progbits
+.p2align 9
+.global ch_resident_low_vectors
+ch_resident_low_vectors:
+    .word __StackTop, ch_resident_reset_stub
+#else
 .section .flashdata.ch_resident_irq_vectors, "a", %progbits
 .p2align 9
 .global ch_resident_irq_vectors
 .global ch_resident_irq_vectors_end
 ch_resident_irq_vectors:
     .word 0, 0 /* MSP/Reset are not IRQ handlers */
+#endif
 #if PICO_MINIMAL_STORED_VECTOR_TABLE
     .word isr_invalid, isr_invalid
 #else
@@ -113,4 +121,6 @@ ch_irq_word 77 isr_irq77
 ch_irq_word 78 isr_irq78
 ch_irq_word 79 isr_irq79
 #endif
+#ifndef CH_EMIT_LOW_BOOT_VECTORS
 ch_resident_irq_vectors_end:
+#endif
