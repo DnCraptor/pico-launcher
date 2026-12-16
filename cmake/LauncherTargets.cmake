@@ -39,7 +39,7 @@ endfunction()
 
 # Create a separate, high-linked launcher ELF from source. The parent must
 # have already initialized Pico SDK for the same RP2350 ARM secure platform.
-# No image packing or cross-CRT calls are enabled here.
+# Image packing is optional via ch_launcher_embed_resident; no cross-CRT calls.
 # PROFILE is the existing board wiring profile, not PICO_BOARD.
 function(ch_launcher_add_resident target)
     cmake_parse_arguments(PARSE_ARGV 1 CH "" "PROFILE;VIDEO;HID;FLASH_KIB" "")
@@ -137,6 +137,10 @@ function(ch_launcher_add_resident target)
     pico_set_program_version(${target} "test")
     pico_enable_stdio_uart(${target} 0)
     pico_enable_stdio_usb(${target} 0)
+    set_target_properties(${target} PROPERTIES
+        CH_LAUNCHER_RESIDENT TRUE CH_LAUNCHER_PROFILE "${CH_PROFILE}"
+        CH_LAUNCHER_VIDEO "${CH_VIDEO}" CH_LAUNCHER_HID "${hid}"
+        CH_LAUNCHER_FLASH_KIB "${CH_FLASH_KIB}")
     message(STATUS "Launcher ${target}: ${CH_PROFILE}, ${CH_VIDEO}, HID=${hid}, Flash=${CH_FLASH_KIB} KiB")
 endfunction()
 
@@ -181,4 +185,54 @@ function(ch_launcher_add_common target)
     ch_launcher_target_io(${target} INTERFACE "${root}" "${hid}" "${out}")
     ch_launcher_apply_profile(${target} "${CH_PROFILE}" INTERFACE IO_ONLY)
     message(STATUS "Launcher Common ${target}: ${CH_PROFILE}, HID=${hid} (same CRT, application video)")
+endfunction()
+
+# Pack this build's independently linked resident into a reclaimable low-flash
+# section of the application. Call in the directory creating the app, before
+# pico_add_extra_outputs(). Parent linker script must include the fragment
+# ch_resident_bundle.ld, AFTER RAM load images and BEFORE .flash_end.
+function(ch_launcher_embed_resident app resident)
+    if (NOT TARGET "${app}" OR NOT TARGET "${resident}" OR app STREQUAL resident)
+        message(FATAL_ERROR "Expected distinct application and resident targets")
+    endif()
+    get_target_property(kind ${app} TYPE)
+    get_target_property(is_resident ${resident} CH_LAUNCHER_RESIDENT)
+    get_target_property(already ${app} CH_LAUNCHER_BUNDLED)
+    if (NOT kind STREQUAL "EXECUTABLE" OR NOT is_resident OR already)
+        message(FATAL_ERROR "Expected an executable and one unbundled resident target")
+    endif()
+    get_target_property(profile ${resident} CH_LAUNCHER_PROFILE)
+    get_target_property(video ${resident} CH_LAUNCHER_VIDEO)
+    get_target_property(hid ${resident} CH_LAUNCHER_HID)
+    get_target_property(flash_kib ${resident} CH_LAUNCHER_FLASH_KIB)
+    if (hid)
+        set(hid 1)
+    else()
+        set(hid 0)
+    endif()
+    if (NOT flash_kib MATCHES "^(1024|2048|4096|8192|16384)$")
+        message(FATAL_ERROR "Unsupported bundle FLASH_KIB: ${flash_kib}")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${app}/bundle")
+    set(tool "${root}/tools/resident_bundle.py")
+    set(blob "${out}/resident.bundle")
+    set(assembly "${out}/resident_bundle.S")
+    set(fragment "${root}/cmake/ch_resident_bundle.ld")
+    add_custom_command(OUTPUT "${assembly}" "${blob}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${out}"
+        COMMAND ${Python3_EXECUTABLE} "${tool}" pack
+            --elf "$<TARGET_FILE:${resident}>" --bundle "${blob}" --assembly "${assembly}"
+            --profile "${profile}" --video "${video}" --hid "${hid}" --flash-kib "${flash_kib}"
+        DEPENDS ${resident} "${tool}"
+        VERBATIM)
+    set_source_files_properties("${assembly}" PROPERTIES GENERATED TRUE OBJECT_DEPENDS "${blob}")
+    target_sources(${app} PRIVATE "${assembly}")
+    target_link_options(${app} PRIVATE "LINKER:-L,${root}/cmake")
+    set_property(TARGET ${app} APPEND PROPERTY LINK_DEPENDS "${fragment}" "${tool}")
+    add_custom_command(TARGET ${app} POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} "${tool}" verify --elf "$<TARGET_FILE:${app}>" --bundle "${blob}"
+        VERBATIM)
+    set_property(TARGET ${app} PROPERTY CH_LAUNCHER_BUNDLED TRUE)
 endfunction()
