@@ -11,7 +11,13 @@ function(ch_launcher_apply_profile target profile)
     if (ARGC GREATER 3 AND ARGV3 STREQUAL "IO_ONLY")
         set(include_video OFF)
     endif()
-    if (profile STREQUAL "PCp2")
+    # P1 and P2 share these SD/PS2/NES pinouts. Only reuse the I/O map:
+    # RP2040 resident video and boot layout are not enabled here.
+    set(pin_profile "${profile}")
+    if (NOT include_video AND profile MATCHES "^(PC|m1|m2)p1$")
+        string(REGEX REPLACE "p1$" "p2" pin_profile "${profile}")
+    endif()
+    if (pin_profile STREQUAL "PCp2")
         # Pin mapping matches DnCraptor/murmulator-os2, PICO_PC configuration.
         set(io_pins
             PICO_PC=1
@@ -31,13 +37,13 @@ function(ch_launcher_apply_profile target profile)
             NES_GPIO_LAT=9
             NES_GPIO_DATA=20
 
-            DEP_EXT="PCp2"
+            DEP_EXT="${profile}"
         )
         set(video_pins
 
             HDMI_BASE_PIN=12
         )
-    elseif (profile STREQUAL "z0p2")
+    elseif (pin_profile STREQUAL "z0p2")
         set(io_pins
             ZERO2=1
 
@@ -57,7 +63,7 @@ function(ch_launcher_apply_profile target profile)
             NES_GPIO_LAT=5
             NES_GPIO_DATA=7
 
-            DEP_EXT="z0p2"
+            DEP_EXT="${profile}"
         )
         set(video_pins
 
@@ -75,7 +81,7 @@ function(ch_launcher_apply_profile target profile)
             TFT_DATA_PIN=18
             TFT_CLK_PIN=19
         )
-    elseif (profile STREQUAL "m2p2")
+    elseif (pin_profile STREQUAL "m2p2")
         set(io_pins
 
             # SDCARD
@@ -93,7 +99,7 @@ function(ch_launcher_apply_profile target profile)
             NES_GPIO_LAT=21
             NES_GPIO_DATA=26
 
-            DEP_EXT="m2p2"
+            DEP_EXT="${profile}"
         )
         set(video_pins
 
@@ -111,7 +117,7 @@ function(ch_launcher_apply_profile target profile)
             TFT_DATA_PIN=18
             TFT_CLK_PIN=19
         )
-    elseif (profile STREQUAL "m1p2")
+    elseif (pin_profile STREQUAL "m1p2")
         set(io_pins
 
             # SDCARD
@@ -129,7 +135,7 @@ function(ch_launcher_apply_profile target profile)
             NES_GPIO_LAT=15
             NES_GPIO_DATA=16
 
-            DEP_EXT="m1p2"
+            DEP_EXT="${profile}"
         )
         set(video_pins
 

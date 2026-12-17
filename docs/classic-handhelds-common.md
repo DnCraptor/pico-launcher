@@ -47,7 +47,13 @@ The old standalone UF2 writer is still used by the resident wrapper. Common
 only dispatches firmware files to the caller-provided handler; it must never
 write a resident image over MOS/Kickstarter or a running low-address image.
 No cross-image function pointers, PSRAM allocator, or changes to the P2 boot
-protocol are introduced. RP2040 remains outside the current build scope.
+protocol are introduced.
+
+Common accepts RP2040 (`m1p1`, `m2p1`, `PCp1`) and RP2350 ARM
+(`m1p2`, `m2p2`, `z0p2`, `PCp2`). The P1 I/O maps match the
+corresponding P2 maps; the file association keeps the actual profile name.
+RP2040 Common does not include the RP2350 Resident boot or installation
+code. RP2040 Resident, its installer and UF2 writer are separate work.
 
 Host tests (from repository root):
 
