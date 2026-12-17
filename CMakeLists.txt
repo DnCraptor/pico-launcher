@@ -50,7 +50,7 @@ include(pico_sdk_import.cmake)
 project(launcher C CXX ASM)
 pico_sdk_init()
 
-option(M2 "Murmulator 2.0" OFF)
+option(M2 "Murmulator 2.0" ON)
 option(VGA "Enable VGA" OFF)
 option(TFT "Enable TFT display" OFF)
 option(ILI9341 "Enable TFT ILI9341 display" OFF)

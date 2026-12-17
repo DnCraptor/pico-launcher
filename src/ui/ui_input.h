@@ -28,6 +28,9 @@ typedef struct ui_key_event {
     bool repeat; /* typematic make received while already down */
 } ui_key_event_t;
 
+/* Core0 before starting a producer on core1; single-core Resident uses IRQ
+ * masking as before. The claim lasts for this image's CRT lifetime. */
+void ui_input_enable_multicore(void);
 void ui_input_handle_scancode(uint32_t raw_scancode);
 bool ui_input_poll(ui_key_event_t *event);
 void ui_input_flush(void);

@@ -5,3 +5,4 @@
 #define NES_GPIO_LAT 21
 bool nespad_begin(uint32_t,uint8_t,uint8_t,uint8_t);
 void nespad_read();
+void nespad_reclock(uint32_t);

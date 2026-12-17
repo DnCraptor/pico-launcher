@@ -26,6 +26,8 @@
 #include "bsp/board_api.h"
 #include "tusb.h"
 #include "hid.h"
+#include "resident_keyboard.h"
+#include <cstring>
 
 //--------------------------------------------------------------------+
 // MACRO TYPEDEF CONSTANT ENUM DECLARATION
@@ -38,16 +40,36 @@
 #define MAX_REPORT  4
 
 
-// Each HID instance can has multiple reports
-static struct {
-  uint8_t report_count;
+// TinyUSB instance is only unique within a device, not across hubs.
+struct hid_slot {
+  uint8_t dev_addr, instance, report_count;
   tuh_hid_report_info_t report_info[MAX_REPORT];
-} hid_info[CFG_TUH_HID];
+};
+static hid_slot hid_info[CFG_TUH_HID];
 
-extern "C" void process_kbd_report(
-  hid_keyboard_report_t const *report,
-  hid_keyboard_report_t const *prev_report
-);
+static int find_slot(uint8_t dev_addr, uint8_t instance, bool allocate) {
+  for (unsigned i = 0; i < CFG_TUH_HID; ++i)
+    if (hid_info[i].dev_addr == dev_addr && hid_info[i].instance == instance)
+      return (int)i;
+  if (allocate) {
+    for (unsigned i = 0; i < CFG_TUH_HID; ++i) {
+      if (!hid_info[i].dev_addr) {
+        hid_info[i] = {};
+        hid_info[i].dev_addr = dev_addr;
+        hid_info[i].instance = instance;
+        return (int)i;
+      }
+    }
+  }
+  return -1;
+}
+
+static void keyboard_report(int slot, const uint8_t *report, uint16_t len) {
+  if (slot < 0 || !report || len < sizeof(hid_keyboard_report_t)) return;
+  hid_keyboard_report_t copy;
+  memcpy(&copy, report, sizeof(copy));
+  ch_keyboard_usb_report((unsigned)slot, &copy);
+}
 
 static void process_mouse_report(hid_mouse_report_t const * report);
 static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len);
@@ -73,10 +95,10 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
 
   // By default host stack will use activate boot protocol on supported interface.
   // Therefore for this simple example, we only need to parse generic report descriptor (with built-in parser)
-  if ( itf_protocol == HID_ITF_PROTOCOL_NONE )
-  {
-    hid_info[instance].report_count = tuh_hid_parse_report_descriptor(hid_info[instance].report_info, MAX_REPORT, desc_report, desc_len);
-    TU_LOG2("HID has %u reports \r\n", hid_info[instance].report_count);
+  const int slot = find_slot(dev_addr, instance, true);
+  if (slot >= 0 && itf_protocol == HID_ITF_PROTOCOL_NONE && desc_report && desc_len) {
+    auto &info = hid_info[slot];
+    info.report_count = tuh_hid_parse_report_descriptor(info.report_info, MAX_REPORT, desc_report, desc_len);
   }
 
   // request to receive report
@@ -91,9 +113,12 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
 {
   TU_LOG2("HID device address = %d, instance = %d is unmounted\r\n", dev_addr, instance);
+  const int slot = find_slot(dev_addr, instance, false);
+  if (slot >= 0) {
+    ch_keyboard_usb_report((unsigned)slot, nullptr);
+    hid_info[slot] = {};
+  }
 }
-
-static hid_keyboard_report_t prev_report = { 0 , 0 , {0}};
 
 
 // Invoked when received report from device via interrupt endpoint
@@ -118,13 +143,13 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
   {
     case HID_ITF_PROTOCOL_KEYBOARD:
       TU_LOG2("HID receive boot keyboard report\r\n");
-      process_kbd_report( (hid_keyboard_report_t const*) report, &prev_report );
-      prev_report = *(hid_keyboard_report_t const*)report;
+      keyboard_report(find_slot(dev_addr, instance, true), report, len);
     break;
 
     case HID_ITF_PROTOCOL_MOUSE:
       TU_LOG2("HID receive boot mouse report\r\n");
-      process_mouse_report( (hid_mouse_report_t const*) report );
+      if (report && len >= sizeof(hid_mouse_report_t))
+          process_mouse_report( (hid_mouse_report_t const*) report );
     break;
 
     default:
@@ -143,17 +168,6 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
 //--------------------------------------------------------------------+
 // Keyboard
 //--------------------------------------------------------------------+
-
-// look up new key in previous keys
-static inline bool find_key_in_report(hid_keyboard_report_t const *report, uint8_t keycode)
-{
-  for(uint8_t i=0; i<6; i++)
-  {
-    if (report->keycode[i] == keycode)  return true;
-  }
-
-  return false;
-}
 
 //--------------------------------------------------------------------+
 // Mouse
@@ -219,10 +233,10 @@ static void process_mouse_report(hid_mouse_report_t const * report)
 //--------------------------------------------------------------------+
 static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t const* report, uint16_t len)
 {
-  (void) dev_addr;
-
-  uint8_t const rpt_count = hid_info[instance].report_count;
-  tuh_hid_report_info_t* rpt_info_arr = hid_info[instance].report_info;
+  const int slot = find_slot(dev_addr, instance, false);
+  if (slot < 0 || !report || !len) return;
+  uint8_t const rpt_count = hid_info[slot].report_count;
+  tuh_hid_report_info_t* rpt_info_arr = hid_info[slot].report_info;
   tuh_hid_report_info_t* rpt_info = NULL;
 
   if ( rpt_count == 1 && rpt_info_arr[0].report_id == 0)
@@ -268,14 +282,14 @@ static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t c
       case HID_USAGE_DESKTOP_KEYBOARD:
         TU_LOG1("HID receive keyboard report\r\n");
         // Assume keyboard follow boot report layout
-        process_kbd_report( (hid_keyboard_report_t const*) report, &prev_report );
-        prev_report = *(hid_keyboard_report_t const*)report;
+        keyboard_report(slot, report, len);
       break;
 
       case HID_USAGE_DESKTOP_MOUSE:
         TU_LOG1("HID receive mouse report\r\n");
         // Assume mouse follow boot report layout
-        process_mouse_report( (hid_mouse_report_t const*) report );
+        if (report && len >= sizeof(hid_mouse_report_t))
+          process_mouse_report( (hid_mouse_report_t const*) report );
       break;
 
       default: break;

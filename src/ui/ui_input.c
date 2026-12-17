@@ -17,6 +17,21 @@ static volatile uint8_t queue_tail;
 static uint8_t key_state[64];
 static uint8_t modifiers;
 static volatile bool input_blocked;
+static spin_lock_t *input_lock;
+
+void ui_input_enable_multicore(void) {
+    if (!input_lock)
+        input_lock = spin_lock_instance(spin_lock_claim_unused(true));
+}
+
+static uint32_t lock_input(void) {
+    return input_lock ? spin_lock_blocking(input_lock) : save_and_disable_interrupts();
+}
+
+static void unlock_input(uint32_t state) {
+    if (input_lock) spin_unlock(input_lock, state);
+    else restore_interrupts(state);
+}
 
 static uint16_t normalize_scancode(uint32_t raw_scancode) {
     const uint16_t code = (uint16_t)(raw_scancode & 0xFFFFu);
@@ -114,8 +129,11 @@ void ui_input_handle_scancode(uint32_t raw_scancode) {
     if (!raw_scancode)
         return;
 
-    if (input_blocked)
+    const uint32_t irq_state = lock_input();
+    if (input_blocked) {
+        unlock_input(irq_state);
         return;
+    }
 
     const bool pressed = ((uint8_t)raw_scancode & 0x80u) == 0;
     const uint16_t scancode = normalize_scancode(raw_scancode);
@@ -132,54 +150,55 @@ void ui_input_handle_scancode(uint32_t raw_scancode) {
         .repeat = pressed && was_down,
     };
     enqueue_event(&event);
+    unlock_input(irq_state);
 }
 
 bool ui_input_poll(ui_key_event_t *event) {
     if (!event)
         return false;
-    const uint32_t irq_state = save_and_disable_interrupts();
+    const uint32_t irq_state = lock_input();
     if (queue_tail == queue_head) {
-        restore_interrupts(irq_state);
+        unlock_input(irq_state);
         return false;
     }
     *event = event_queue[queue_tail];
     queue_tail = (uint8_t)((queue_tail + 1u) & UI_INPUT_QUEUE_MASK);
-    restore_interrupts(irq_state);
+    unlock_input(irq_state);
     return true;
 }
 
 void ui_input_flush(void) {
-    const uint32_t irq_state = save_and_disable_interrupts();
+    const uint32_t irq_state = lock_input();
     queue_tail = queue_head;
-    restore_interrupts(irq_state);
+    unlock_input(irq_state);
 }
 
 void ui_input_set_blocked(bool blocked) {
-    const uint32_t irq_state = save_and_disable_interrupts();
+    const uint32_t irq_state = lock_input();
     input_blocked = blocked;
     queue_tail = queue_head;
     memset(key_state, 0, sizeof(key_state));
     modifiers = 0;
-    restore_interrupts(irq_state);
+    unlock_input(irq_state);
 }
 
 bool ui_input_is_blocked(void) {
-    const uint32_t irq_state = save_and_disable_interrupts();
+    const uint32_t irq_state = lock_input();
     const bool blocked = input_blocked;
-    restore_interrupts(irq_state);
+    unlock_input(irq_state);
     return blocked;
 }
 
 bool ui_input_key_down(uint16_t scancode) {
-    const uint32_t irq_state = save_and_disable_interrupts();
+    const uint32_t irq_state = lock_input();
     const bool down = get_key_state(scancode);
-    restore_interrupts(irq_state);
+    unlock_input(irq_state);
     return down;
 }
 
 uint8_t ui_input_modifiers(void) {
-    const uint32_t irq_state = save_and_disable_interrupts();
+    const uint32_t irq_state = lock_input();
     const uint8_t result = modifiers;
-    restore_interrupts(irq_state);
+    unlock_input(irq_state);
     return result;
 }

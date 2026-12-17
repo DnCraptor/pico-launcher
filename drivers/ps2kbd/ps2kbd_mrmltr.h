@@ -61,6 +61,7 @@ public:
   );
   
   void init_gpio();
+  void reclock();
   
   void __not_in_flash_func(tick)();
 };

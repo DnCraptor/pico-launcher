@@ -199,6 +199,19 @@ int main() {
     assert(ch_browser_run_ex(&cb, &options) == CH_BROWSER_ACTION);
     assert(ctx.firmware == 1 && ctx.rom == 1);
 
+    // START held at entry must not launch a ROM. Release, navigate with
+    // WASD, and activate only on a new START press.
+    strcpy(location.filename, "title.GbC");
+    reset({
+        [&] { assert(ctx.rom == 1); nespad_state = DPAD_START; },
+        [&] { assert(ctx.rom == 1); nespad_state = 0; key(0x11); },
+        [] { key(0x91); key(0x1f); },
+        [] { key(0x9f); nespad_state = DPAD_START; }
+    });
+    nespad_state = DPAD_START;
+    assert(ch_browser_run_ex(&cb, &options) == CH_BROWSER_ACTION);
+    assert(ctx.rom == 2 && !strcmp(location.filename, "title.GbC"));
+
     // A registered extended Down must not fall through to the low-byte
     // legacy navigation. The non-extended keypad Down remains available.
     strcpy(location.filename, "title.GbC");

@@ -4,6 +4,7 @@
 #include <hardware/flash.h>
 #include "nespad.h"
 #include "ff.h"
+#include "sdcard.h"
 #include "uf2_policy.h"
 #ifndef CH_LAUNCHER_COMMON
 #include "launcher_handoff_hw.h"
@@ -21,10 +22,18 @@ static bool mounted;
 static bool input_initialized;
 static bool gamepad_ready;
 static uint8_t gamepad_core;
+#ifdef HID
+static uint8_t keyboard_core;
+#endif
 
 void ch_services_input_init(void) {
     if (input_initialized) return;
+#ifdef HID
+    if (keyboard_core) keyboard_prepare();
+    else keyboard_init();
+#else
     keyboard_init();
+#endif
     gamepad_ready = nespad_begin(clock_get_hz(clk_sys) / 1000,
                                  NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
     input_initialized = true;
@@ -32,7 +41,7 @@ void ch_services_input_init(void) {
 
 void ch_services_keyboard_poll(void) {
 #ifdef HID
-    if (input_initialized) keyboard_task();
+    if (input_initialized && get_core_num() == keyboard_core) keyboard_task();
 #endif
 }
 
@@ -42,6 +51,23 @@ void ch_services_gamepad_poll(void) {
 
 void ch_services_gamepad_use_core1(void) {
     gamepad_core = 1;
+}
+
+void ch_services_input_use_core1(void) {
+    if (input_initialized) return;
+    gamepad_core = 1;
+#ifdef HID
+    keyboard_core = 1;
+    ui_input_enable_multicore();
+#endif
+}
+
+void ch_services_reclock(void) {
+    if (gamepad_ready) nespad_reclock(clock_get_hz(clk_sys) / 1000);
+#ifdef HID
+    if (input_initialized) keyboard_reclock();
+#endif
+    if (mounted) sdcard_reclock();
 }
 
 bool ch_services_sd_mount(void) {

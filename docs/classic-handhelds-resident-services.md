@@ -30,7 +30,7 @@ No automatic high-flash installation is added by this change.
 ## Host tests (hardware mocked)
 
 ```
-c++ -std=c++17 -Wall -Wextra -Werror -DHID=1 \
+c++ -std=c++17 -Wall -Wextra -Werror -DCH_LAUNCHER_COMMON=1 -DHID=1 \
     -Itests/resident_services_stubs src/resident_services.cpp \
     tests/resident_services_test.cpp -o /tmp/ch-services
 /tmp/ch-services
@@ -38,3 +38,21 @@ c++ -std=c++17 -Wall -Wextra -Werror -DHID=1 \
 
 Repeat without `-DHID=1` for the PS/2 IRQ configuration. Hardware and
 cross-image runtime tests remain necessary.
+
+## Common linked into an emulator
+
+A HID Common consumer with input on core1 must install its optional raw report
+observer through `ch_keyboard_set_report_hook` (see `resident_keyboard.h`),
+call `ch_services_input_use_core1()` and `ch_services_input_init()` on core0,
+then poll `ch_services_keyboard_poll()` and `ch_services_gamepad_poll()` on
+core1. PS/2 PIO is configured on core0 before core1 starts; the USB host is
+started by the first keyboard poll on its owning core. The observer receives
+merged PS/2 and USB reports, including disconnect releases, in addition to the
+Common UI key events. The UI queue uses a hardware spinlock in this mode.
+The standalone Resident retains its original core0 keyboard ownership.
+
+Mount SD with `ch_services_sd_mount()` on core0; link no second FATFS, keyboard,
+USB host, gamepad or SD driver. After changing the system clock, call
+`ch_services_reclock()` with the polling core paused and no SD transfer active.
+The caller owns the renderer and emulator-specific controls. This is ordinary
+static Common linkage, not activation of a separately linked Resident image.

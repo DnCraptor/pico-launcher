@@ -13,9 +13,15 @@ extern "C" {
 
 /* Core0, once, before launching the input polling loop. */
 void ch_services_input_init(void);
-void ch_services_keyboard_poll(void); /* core0; no-op in PS/2 IRQ build */
+void ch_services_keyboard_poll(void); /* assigned core; no-op in PS/2 IRQ build */
 void ch_services_gamepad_poll(void); /* only the assigned core polls */
 void ch_services_gamepad_use_core1(void); /* before launching core1 */
+/* HID build: select core1 for both keyboard and gamepad BEFORE input_init.
+ * PS/2 PIO is prepared on core0, USB host is started on its polling core. */
+void ch_services_input_use_core1(void);
+/* Core0 after clk_sys changes, with the polling core paused (if started)
+ * and no SD transfers in flight. */
+void ch_services_reclock(void);
 
 /* One FatFS volume owner, serialized on core0. All files must be closed
  * before unmount; no FatFS operations while the card is exposed via MSC. */

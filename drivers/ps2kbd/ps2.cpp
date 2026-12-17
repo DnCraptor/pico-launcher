@@ -2,6 +2,8 @@
 #include "ps2.h"
 #include "ps2kbd_mrmltr.h"
 #include "hid.h"
+#include "resident_keyboard.h"
+#include "keyboard_reports.h"
 extern "C" {
 #include "usb.h"
 }
@@ -285,13 +287,14 @@ void handleDown(uint32_t sc) {
 }
 
 static void handleUp(uint32_t sc) {
-    last_pressed_code = 0;
+    if (!sc) return;
+    if (last_pressed_code == sc) last_pressed_code = 0;
     handleScancode(sc | 0x80);
 }
 
-extern "C" void __not_in_flash_func(process_kbd_report)(
-    hid_keyboard_report_t* report,
-    hid_keyboard_report_t* prev_report
+static void __not_in_flash_func(translate_report)(
+    const hid_keyboard_report_t* report,
+    const hid_keyboard_report_t* prev_report
 ) {
     handleDown(0);
     uint8_t new_modifiers = report->modifier & ~(prev_report->modifier);
@@ -327,28 +330,75 @@ extern "C" void __not_in_flash_func(process_kbd_report)(
                 break;
             }
         }
-        if (!key_already_sent) {
+        if (!key_already_sent && hid2scancode[kc]) {
             handleDown(hid2scancode[kc]);
         }
     }
 }
 
+// PS/2 plus one slot per USB HID interface. Merge before translating so
+// unplugging one keyboard cannot release a key still held on another.
+static hid_keyboard_report_t source_reports[1 + CFG_TUH_HID];
+static hid_keyboard_report_t merged_report;
+static ch_keyboard_report_hook_t report_hook;
+
+extern "C" void ch_keyboard_set_report_hook(ch_keyboard_report_hook_t hook) {
+    report_hook = hook;
+}
+
+static void update_report(unsigned slot, const hid_keyboard_report_t *report) {
+    if (slot >= 1 + CFG_TUH_HID) return;
+    if (report && !ch_keyboard_report_valid(*report)) return;
+    source_reports[slot] = report ? *report : hid_keyboard_report_t{};
+    const auto next = ch_merge_keyboard_reports(source_reports);
+    const auto previous = merged_report;
+    merged_report = next;
+    translate_report(&merged_report, &previous);
+    if (report_hook) report_hook(&merged_report, &previous);
+}
+
+static void ps2_report(hid_keyboard_report_t *report, hid_keyboard_report_t *) {
+    update_report(0, report);
+}
+
+extern "C" void ch_keyboard_usb_report(unsigned slot, const hid_keyboard_report_t *report) {
+    if (slot < CFG_TUH_HID) update_report(slot + 1, report);
+}
+
 Ps2Kbd_Mrmltr ps2kbd(
     pio1,
     KBD_CLOCK_PIN,
-    process_kbd_report
+    ps2_report
 );
 
+static bool prepared, host_started;
+
+extern "C" void keyboard_prepare(void) {
+    if (!prepared) {
+        ps2kbd.init_gpio();
+        prepared = true;
+    }
+}
+
+static void keyboard_start_host(void) {
+    if (!host_started) host_started = tuh_init(BOARD_TUH_RHPORT);
+}
+
 extern "C" void keyboard_init(void) {
-    tuh_init(BOARD_TUH_RHPORT);
-    ps2kbd.init_gpio();
+    keyboard_prepare();
+    keyboard_start_host();
+}
+
+extern "C" void keyboard_reclock(void) {
+    if (prepared) ps2kbd.reclock();
 }
 
 #define frame_tick (16666)
 
 extern "C" void keyboard_task(void) {
     static uint64_t last_input_tick = 0;
-    tuh_task();
+    keyboard_start_host();
+    if (host_started) tuh_task();
     uint64_t tick = time_us_64();
     if (!last_input_tick || tick >= last_input_tick + frame_tick) {
         last_input_tick = tick;

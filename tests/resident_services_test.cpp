@@ -6,7 +6,8 @@
 #include <cstdio>
 
 static uint32_t core;
-static unsigned kb_init, kb_poll, pad_init, pad_poll, mounts, unmounts;
+static unsigned kb_init, kb_prepare, kb_poll, pad_init, pad_poll, mounts, unmounts;
+static unsigned kb_reclock, pad_reclock, sd_reclock, input_multicore;
 static bool mount_fail, unmount_fail, blocked;
 static FATFS *registered;
 static uint8_t density = 0x16;
@@ -14,8 +15,13 @@ uint32_t get_core_num() { return core; }
 uint32_t clock_get_hz(int) { return 252000000; }
 bool nespad_begin(uint32_t khz, uint8_t, uint8_t, uint8_t) { assert(khz == 252000); ++pad_init; return true; }
 void nespad_read() { ++pad_poll; }
+void nespad_reclock(uint32_t khz) { assert(khz == 252000); ++pad_reclock; }
 extern "C" void keyboard_init() { ++kb_init; }
 extern "C" void keyboard_task() { ++kb_poll; }
+extern "C" void keyboard_prepare() { ++kb_prepare; }
+extern "C" void keyboard_reclock() { ++kb_reclock; }
+extern "C" void sdcard_reclock() { ++sd_reclock; }
+extern "C" void ui_input_enable_multicore() { ++input_multicore; }
 extern "C" void ui_input_handle_scancode(uint32_t) {}
 extern "C" bool ui_input_is_blocked() { return blocked; }
 extern "C" bool handleScancode(uint32_t);
@@ -29,7 +35,38 @@ FRESULT f_mount(FATFS *p, const char *name, int immediate) {
 void flash_do_cmd(const uint8_t *tx, uint8_t *rx, size_t n) {
     assert(n == 4 && tx[0] == 0x9f); rx[1] = 0xef; rx[2] = 0x40; rx[3] = density;
 }
-int main() {
+int main(int argc, char **) {
+    if (argc > 1) {
+        ch_services_input_use_core1();
+        ch_services_input_init();
+#ifdef HID
+        assert(kb_prepare == 1 && kb_init == 0 && input_multicore == 1);
+#else
+        assert(kb_prepare == 0 && kb_init == 1 && !input_multicore);
+#endif
+        ch_services_keyboard_poll(); ch_services_gamepad_poll();
+        assert(!kb_poll && !pad_poll);
+        core = 1;
+        ch_services_keyboard_poll(); ch_services_gamepad_poll();
+#ifdef HID
+        assert(kb_poll == 1);
+#else
+        assert(!kb_poll);
+#endif
+        assert(pad_poll == 1);
+        ch_services_reclock();
+        assert(pad_reclock == 1 && sd_reclock == 0);
+#ifdef HID
+        assert(kb_reclock == 1);
+#else
+        assert(kb_reclock == 0);
+#endif
+        assert(ch_services_sd_mount());
+        ch_services_reclock();
+        assert(pad_reclock == 2 && sd_reclock == 1);
+        puts("resident_services_test: core1 OK");
+        return 0;
+    }
     ch_services_gamepad_poll(); assert(pad_poll == 0);
     ch_services_input_init(); ch_services_input_init(); assert(kb_init == 1 && pad_init == 1);
     ch_services_keyboard_poll();

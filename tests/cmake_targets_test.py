@@ -258,15 +258,15 @@ def main():
         configure(launcher.parent, base / 'bad-common', '-DBAD_COMMON=ON', error='Specify HID explicitly')
         configure(launcher.parent, base / 'bad-embed', '-DBAD_EMBED=ON', error='Use INSTALLABLE')
         for i, (name, args) in enumerate([
-            ('m2p2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s']),
+            ('m2p2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON']),
             ('m1p2-uf2-launcher-VGA', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
-            ('z0p2-uf2-launcher-TFT-ILI9341-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DZERO2=ON', '-DTFT=ON', '-DILI9341=ON']),
-            ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DPICO_PC=ON']),
-            ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DHDMI=OFF', '-DSOFTTV=ON']),
-            ('m2p2-uf2-launcher-TV-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DHDMI=OFF', '-DTV=ON']),
-            ('m2p1-uf2-launcher-HDMI-HID', []),  # Actual standalone default is RP2040.
+            ('z0p2-uf2-launcher-TFT-ILI9341-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DZERO2=ON', '-DHID=ON', '-DTFT=ON', '-DILI9341=ON']),
+            ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DPICO_PC=ON', '-DHID=ON']),
+            ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DSOFTTV=ON']),
+            ('m2p2-uf2-launcher-TV-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DTV=ON']),
+            ('m1p1-uf2-launcher-HDMI', []),  # Actual standalone defaults in current CMake.
             ('m1p1-uf2-launcher-VGA', ['-DPICO_PLATFORM=rp2040', '-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
-            ('PCp1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040', '-DPICO_PC=ON']),
+            ('PCp1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040', '-DPICO_PC=ON', '-DHID=ON']),
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
                       f'-DEXPECTED_NAME={name}', *args)

@@ -31,6 +31,8 @@ uint32_t ps2getcode(void);
 
 
 void keyboard_init(void);
+void keyboard_prepare(void); /* claim/configure PS/2 PIO only */
+void keyboard_reclock(void);
 void keyboard_deinit(void);
 void keyboard_task(void);
 

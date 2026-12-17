@@ -523,7 +523,7 @@ static void browser_help(const ch_browser_callbacks_t *callbacks) {
         "F3           View selected file",
         "F4           Edit selected file",
         "F8/Delete    Delete file or directory tree",
-        "Arrows       Move selection",
+        "Arrows/WASD  Move selection",
         "PgUp/PgDn    Move by half page",
         "Home/End     First/last item",
 #ifndef HID
@@ -656,7 +656,9 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     #endif
-    bool debounce = !resumed;
+    bool debounce = !resumed && (!options ||
+        (!(nespad_state & DPAD_START) && !ui_input_key_down(0x001c) &&
+         !ui_input_key_down(0xe01c)));
     const int per_page = (int)TEXTMODE_ROWS - 3;
     // One visible page plus scan/path workspace, only while the browser is open.
     std::unique_ptr<browser_workspace> work(new (std::nothrow) browser_workspace{});
@@ -905,7 +907,8 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                  ui_input_key_down(0xe000u | raw_key));
             const uint32_t key = claimed_key ? 0u : raw_key;
             if (!debounce) {
-                debounce = !(nespad_state & DPAD_START) && raw_key != 0x1C;
+                debounce = !(nespad_state & DPAD_START) && raw_key != 0x1C &&
+                           !ui_input_key_down(0x001c) && !ui_input_key_down(0xe01c);
             }
 
             // ESCAPE
@@ -947,7 +950,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             }
 #endif
 
-            if (pad & DPAD_DOWN || key == 0x50) {
+            if (pad & DPAD_DOWN || key == 0x50 || key == 0x1f) {
                 if (offset + (current_item + 1) < total_files) {
                     if (current_item + 1 < per_page) {
                         current_item++;
@@ -958,7 +961,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 }
             }
 
-            if (pad & DPAD_UP || key == 0x48) {
+            if (pad & DPAD_UP || key == 0x48 || key == 0x11) {
                 if (current_item > 0) {
                     current_item--;
                 }
@@ -1027,14 +1030,14 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 }
             }
 
-            if (pad & DPAD_RIGHT || key == 0x4D || key == 0x7A) {
+            if (pad & DPAD_RIGHT || key == 0x4D || key == 0x7A || key == 0x20) {
                 offset += per_page;
                 if (offset + (current_item + 1) > total_files) {
                     offset = total_files - (current_item + 1);
                 }
             }
 
-            if (pad & DPAD_LEFT || key == 0x4B) {
+            if (pad & DPAD_LEFT || key == 0x4B || key == 0x1e) {
                 if (offset > per_page) {
                     offset -= per_page;
                 }
@@ -1147,6 +1150,9 @@ ch_browser_result_t ch_browser_run_ex(const ch_browser_callbacks_t *callbacks,
     std::unique_ptr<browser_request> storage(new (std::nothrow) browser_request{});
     if (!storage) return CH_BROWSER_ERROR;
     auto &request = *storage;
+    // An emulator can enter from a menu with buttons still held. Do not
+    // deliver those buttons to the browser until they have been released.
+    if (options) request.latched_pad = nespad_state;
     if (options && options->location) {
         request.location = *options->location;
         request.location.directory[sizeof(request.location.directory) - 1] = '\0';
