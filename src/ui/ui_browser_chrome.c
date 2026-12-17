@@ -46,6 +46,10 @@ void ui_browser_draw_header(const char *title) {
 void ui_browser_set_footer_items(const ui_footer_item_t *items, size_t count) {
     extra_items = items;
     extra_count = items ? count : 0;
+    ui_browser_footer_reset();
+}
+
+void ui_browser_footer_reset(void) {
     first_item = next_item = 0;
     multiple_pages = false;
 }
@@ -122,6 +126,7 @@ void ui_browser_draw_footer(const ui_footer_item_t *left, size_t left_count,
         x = draw_item(item, x, limit);
         if (x >= limit) { ++i; break; }
     }
+    while (i < total && !item_width(item_at(i, left, left_count, right, right_count))) ++i;
     next_item = i < total ? i : 0;
     ui_video_draw_text("Tab", cols - 4u, ui_video_rows() - 1u, 0, 7);
     ui_video_draw_text("+", cols - 1u, ui_video_rows() - 1u, 0, 3);

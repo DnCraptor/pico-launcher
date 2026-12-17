@@ -12,7 +12,9 @@ resident browser. It is not yet an exported fixed-address ABI.
   pairs. This borrows the array and strings, which must remain valid until
   replacement or clearing. Use constant arrays in flash where possible. The
   extension changes presentation only; it does not bind keys or execute
-  actions. For example: `{{"R", "Rec "}, {"P", "Play "}}`.
+  actions. For application integration prefer `ch_browser_run_ex()` and its
+  hotkey registration table, which couples dispatch and footer hints and
+  updates them with the selection (see [Common](classic-handhelds-common.md)).
 * `ui_browser_set_footer_items(NULL, 0)` clears the extension. The owner must
   clear it before leaving/unloading an application context. The current
   browser draws the hints on its next redraw.

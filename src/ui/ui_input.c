@@ -129,6 +129,7 @@ void ui_input_handle_scancode(uint32_t raw_scancode) {
         .scancode = scancode,
         .modifiers = modifiers,
         .character = pressed ? scancode_to_char(scancode, modifiers) : 0,
+        .repeat = pressed && was_down,
     };
     enqueue_event(&event);
 }

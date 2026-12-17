@@ -83,6 +83,17 @@ int main(void) {
         assert(!strcmp(bottom + cols - 8, "F10/AUSB"));
         assert(!strstr(bottom, "Rec"));
     }
+    cols = 16;
+    const ui_footer_item_t padded[] = {{"12345678901", ""}, {"abcdefghijk", ""}, {NULL, NULL}};
+    ui_browser_set_footer_items(NULL, 0);
+    ui_browser_draw_footer(padded, 3, NULL, 0);
+    assert(!memcmp(bottom, "12345678901", 11));
+    assert(ui_browser_footer_next());
+    ui_browser_draw_footer(padded, 3, NULL, 0);
+    assert(!memcmp(bottom, "abcdefghijk", 11));
+    assert(ui_browser_footer_next());
+    ui_browser_draw_footer(padded, 3, NULL, 0);
+    assert(!memcmp(bottom, "12345678901", 11));
     puts("ui_browser_chrome_test: OK");
     return 0;
 }

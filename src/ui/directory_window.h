@@ -67,6 +67,52 @@ public:
         return true;
     }
 
+    // Restore a remembered entry without seeking page by page through a
+    // large directory. No extra page allocation; at most three extra scans.
+    // A vanished entry leaves the initial window/selection unchanged.
+    template<class Scan, class Match>
+    bool focus(Scan &scan, Match matches, int &row) {
+        row = 0;
+        for (int i = 0; i < count_; ++i) {
+            if (matches(items_[i])) { row = i; return true; }
+        }
+        Item selected{};
+        bool found = false;
+        int seen = 0;
+        if (!scan([&](const Item &item) {
+            ++seen;
+            if (matches(item)) { selected = item; found = true; }
+        }) || seen != total_) return invalidate();
+        if (!found) return true;
+        int rank = 0;
+        seen = 0;
+        bool present = false;
+        if (!scan([&](const Item &item) {
+            ++seen;
+            if (less(item, selected)) ++rank;
+            else if (!less(selected, item)) present = true;
+        }) || seen != total_ || !present) return invalidate();
+
+        const int wanted = min(capacity_, total_);
+        int offset = rank > capacity_ / 2 ? rank - capacity_ / 2 : 0;
+        if (offset > total_ - wanted) offset = total_ - wanted;
+        const int before = rank - offset;
+        const int after = wanted - before - 1;
+        int left = 0, right = 0;
+        seen = 0;
+        present = false;
+        if (!scan([&](const Item &item) {
+            ++seen;
+            if (less(item, selected)) offer(items_, before, left, item, true);
+            else if (less(selected, item))
+                offer(items_ + before + 1, after, right, item, false);
+            else { items_[before] = item; present = true; }
+        }) || seen != total_ || !present || left != before || right != after)
+            return invalidate();
+        offset_ = offset; count_ = wanted; row = before;
+        return true;
+    }
+
     template<class Scan>
     bool seek(int target, Scan &scan) {
         if (target < 0 || target > (total_ > capacity_ ? total_ - capacity_ : 0))

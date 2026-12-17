@@ -23,6 +23,8 @@ void ui_browser_draw_header(const char *title);
 void ui_browser_set_footer_items(const ui_footer_item_t *items, size_t count);
 void ui_browser_draw_footer(const ui_footer_item_t *left, size_t left_count,
                             const ui_footer_item_t *right, size_t right_count);
+/* Restart paging after the set of visible shortcuts changes. */
+void ui_browser_footer_reset(void);
 /* Advance on Tab; returns false when there is only one page. */
 bool ui_browser_footer_next(void);
 

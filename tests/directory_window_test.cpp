@@ -32,6 +32,19 @@ int main() {
                 assert(storage.front() == -999 && storage.back() == -999);
             };
             check(0); check(last); check(0);
+            for (int target : {0, n / 2, n - 1, n + 10}) {
+                assert(win.reset(scan));
+                const int before = scans;
+                int row = -1;
+                assert(win.focus(scan, [=](int item) { return item == target; }, row));
+                assert(scans - before <= 3);
+                if (target >= 0 && target < n) {
+                    assert(win.at(row) == target && win.offset() + row == target);
+                    assert(win.count() == std::min(cap, n));
+                    for (int i = 0; i < win.count(); ++i) assert(win.at(i) == win.offset() + i);
+                } else assert(row == 0 && win.offset() == 0);
+                assert(storage.front() == -999 && storage.back() == -999);
+            }
             for (int i = 0; i < 100; ++i) check(int(rng() % (last + 1)));
             if (last > 2) {
                 check(1);
@@ -52,4 +65,16 @@ int main() {
     auto bad_scan = [](auto visit) { visit(1); return false; };
     assert(!win.reset(bad_scan));
     assert(win.count() == 0);
+
+    directory_window<int, less_int> mutating(storage, 4, {});
+    int pass = 0;
+    auto changed_scan = [&](auto visit) {
+        ++pass;
+        for (int i = 0; i < 10; ++i) visit(i == 9 && pass >= 3 ? -1 : i);
+        return true;
+    };
+    assert(mutating.reset(changed_scan));
+    int row = 0;
+    assert(!mutating.focus(changed_scan, [](int x) { return x == 9; }, row));
+    assert(mutating.count() == 0);
 }

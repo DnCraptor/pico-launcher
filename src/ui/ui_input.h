@@ -21,10 +21,11 @@ enum {
 };
 
 typedef struct ui_key_event {
-    ui_key_event_type_t type;
     uint16_t scancode;
+    uint8_t type; /* ui_key_event_type_t; keep the input queue compact */
     uint8_t modifiers;
     char character;
+    bool repeat; /* typematic make received while already down */
 } ui_key_event_t;
 
 void ui_input_handle_scancode(uint32_t raw_scancode);

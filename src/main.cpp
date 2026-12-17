@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -430,27 +431,70 @@ static bool build_path(char *destination, size_t destination_size,
     return length >= 0 && (size_t)length < destination_size;
 }
 
-static void draw_filebrowser_chrome(const char *basepath, char *title, size_t title_size) {
+static void draw_filebrowser_header(const char *basepath, char *title, size_t title_size) {
     snprintf(title, title_size, "SD:\\%s", basepath);
     ui_browser_draw_header(title);
-
-    static const ui_footer_item_t footer_left[] = {
-        {"Enter/START", "Run "},
-        {"F1", "Help "},
-        {"F3", "View "},
-        {"F4", "Edit "},
-        {"F8", "Del "},
-    };
-#ifndef HID
-    static const ui_footer_item_t footer_right[] = {
-        {"F10/A", "USB"},
-    };
-    ui_browser_draw_footer(footer_left, sizeof(footer_left) / sizeof(footer_left[0]),
-                   footer_right, sizeof(footer_right) / sizeof(footer_right[0]));
-#else
-    ui_browser_draw_footer(footer_left, sizeof(footer_left) / sizeof(footer_left[0]), NULL, 0);
-#endif
 }
+
+class browser_footer {
+    ui_footer_item_t builtin_[5]{};
+    std::unique_ptr<ui_footer_item_t[]> extra_;
+    ui_footer_item_t *items_;
+    size_t count_;
+    ui_footer_item_t right_{};
+
+    static bool assign(ui_footer_item_t &item, ui_footer_item_t next) {
+        const bool changed = item.key != next.key || item.label != next.label;
+        item = next;
+        return changed;
+    }
+public:
+    explicit browser_footer(size_t extra_count)
+        : extra_(extra_count ? new (std::nothrow) ui_footer_item_t[5 + extra_count]{} : nullptr),
+          items_(extra_count ? extra_.get() : builtin_), count_(5 + extra_count) {}
+    bool valid() const { return items_ != nullptr; }
+
+    void draw(const ch_browser_options_t *options, void *context,
+              const ch_browser_selection_t &selection) {
+        const bool enter = !ch_browser_key_binding(options, 0x001c);
+        const bool start = !ch_browser_pad_binding(options, DPAD_START);
+        const char *run_label = "Run ";
+        if (options && selection.filename) {
+            if (selection.is_directory) run_label = "Open ";
+            else if (ch_browser_is_firmware(selection.filename)) run_label = "Flash ";
+            else if (const auto *a = ch_browser_association(options, selection.filename)) {
+                if (a->label) run_label = a->label;
+            }
+        }
+        bool changed = assign(items_[0], {enter && start ? "Enter/START" :
+                                          enter ? "Enter" : start ? "START" : nullptr,
+                                          enter || start ? run_label : nullptr});
+        changed |= assign(items_[1], ch_browser_key_binding(options, 0x003b)
+                                      ? ui_footer_item_t{} : ui_footer_item_t{"F1", "Help "});
+        changed |= assign(items_[2], ch_browser_key_binding(options, 0x003d)
+                                      ? ui_footer_item_t{} : ui_footer_item_t{"F3", "View "});
+        changed |= assign(items_[3], ch_browser_key_binding(options, 0x003e)
+                                      ? ui_footer_item_t{} : ui_footer_item_t{"F4", "Edit "});
+        const bool f8 = !ch_browser_key_binding(options, 0x0042);
+        const bool del = !ch_browser_key_binding(options, 0x0053) ||
+                         !ch_browser_key_binding(options, 0xe053);
+        changed |= assign(items_[4], {f8 ? "F8" : del ? "Del" : nullptr,
+                                      f8 || del ? "Del " : nullptr});
+        for (size_t i = 5; i < count_; ++i) {
+            const auto &key = options->hotkeys[i - 5];
+            changed |= assign(items_[i], !key.enabled || key.enabled(context, &selection)
+                                        ? key.hint : ui_footer_item_t{});
+        }
+#ifndef HID
+        const bool f10 = !ch_browser_key_binding(options, 0x0044);
+        const bool a = !ch_browser_pad_binding(options, DPAD_A);
+        changed |= assign(right_, {f10 && a ? "F10/A" : f10 ? "F10" : a ? "A" : nullptr,
+                                   f10 || a ? "USB" : nullptr});
+#endif
+        if (changed) ui_browser_footer_reset();
+        ui_browser_draw_footer(items_, count_, &right_, right_.key ? 1u : 0u);
+    }
+};
 
 struct browser_less {
     bool operator()(const file_item_t &a, const file_item_t &b) const {
@@ -592,11 +636,17 @@ static bool browser_confirm(const char *title, const char *line1, const char *li
 }
 
 struct browser_request {
+    ch_browser_location_t location;
     char path[256];
     ch_browser_action_fn action;
+    ch_browser_hotkey_fn hotkey;
+    bool is_directory;
+    bool path_valid;
+    uint32_t latched_pad;
 };
 
 static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callbacks,
+                                           const ch_browser_options_t *options,
                                            browser_request &request, bool resumed) {
     // Common must never touch a hardware video driver or enter without a
     // bound, valid text surface. Resident uses its initialized fallback.
@@ -618,16 +668,20 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
     }
     auto &basepath = work->basepath;
     auto &tmp = work->tmp;
-    if (resumed) {
-        // The previous callback failed or requested a reload. Its selected
-        // path still contains the directory, so rebuild there with no cache.
-        const char *separator = strrchr(request.path, '\\');
-        if (separator) {
-            const size_t len = (size_t)(separator - request.path);
-            memcpy(basepath, request.path, len);
-            basepath[len] = '\0';
-        }
+    strcpy(basepath, request.location.directory);
+    browser_footer footer(options ? options->hotkey_count : 0);
+    if (!footer.valid()) {
+        ui_message_box("Browser", "Not enough SRAM", nullptr, 30, 12, 1);
+        sleep_ms(1500);
+        return CH_BROWSER_ERROR;
     }
+    void *const context = callbacks ? callbacks->context : nullptr;
+    bool restore_location = true;
+    uint32_t previous_pad = nespad_state;
+    // A chord stays consumed until all its buttons are released, even when
+    // the user releases only one button of START+SELECT first.
+    auto &latched_pad = request.latched_pad;
+    ui_browser_footer_reset();
     directory_window<file_item_t, browser_less> window(items.get(), per_page, {});
     auto scan = [&](auto visit) {
         if (FR_OK != f_opendir(&work->dir, basepath)) return false;
@@ -643,7 +697,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             item.is_directory = (work->info.fattrib & AM_DIR) != 0;
             item.size = work->info.fsize;
             item.is_executable = !item.is_directory &&
-                ch_browser_file_kind(callbacks, work->info.fname) != CH_BROWSER_VIEW;
+                ch_browser_file_kind(callbacks, work->info.fname, options) != CH_BROWSER_VIEW;
             strcpy(item.filename, work->info.fname); // same capacity as FILINFO::fname
             visit(item);
         }
@@ -666,8 +720,14 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
     }
 
     while (true) {
-        draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+        draw_filebrowser_header(basepath, tmp, sizeof(tmp));
         if (!window.reset(scan)) {
+            if (restore_location && *basepath) {
+                // Remembered folders may have been removed while in the app.
+                *basepath = '\0';
+                request.location.filename[0] = '\0';
+                continue;
+            }
             ui_message_box("Browser", "Unable to read directory", nullptr, 34, 12, 1);
             sleep_ms(1500);
             return CH_BROWSER_ERROR;
@@ -675,6 +735,31 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
         const int total_files = window.total();
         int offset = 0;
         int current_item = 0;
+        if (restore_location && *request.location.filename) {
+            if (!window.focus(scan, [&](const file_item_t &item) {
+                    return strcmp(item.filename, request.location.filename) == 0;
+                }, current_item)) {
+                ui_message_box("Browser", "Unable to restore selection", nullptr, 38, 12, 1);
+                sleep_ms(1000);
+                return CH_BROWSER_ERROR;
+            }
+            offset = window.offset();
+        }
+        restore_location = false;
+        auto selection = [&]() -> ch_browser_selection_t {
+            const file_item_t *item = window.count() ? &window.at(current_item) : nullptr;
+            request.path_valid = item &&
+                build_path(request.path, sizeof(request.path), basepath, item->filename);
+            return {basepath, item ? item->filename : nullptr,
+                    request.path_valid ? request.path : nullptr, item && item->is_directory};
+        };
+        auto remember = [&]() {
+            const auto sel = selection();
+            strcpy(request.location.directory, basepath);
+            strcpy(request.location.filename, sel.filename ? sel.filename : "");
+            request.is_directory = sel.is_directory;
+        };
+        footer.draw(options, context, selection());
 
         while (true) {
             // The service itself checks ownership; this is a no-op when
@@ -698,10 +783,18 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             bool edit_requested = false;
             bool delete_requested = false;
             bool footer_requested = false;
+            const auto sel = selection();
+            const ch_browser_hotkey_t *hotkey = nullptr;
             ui_key_event_t ui_event;
             while (ui_input_poll(&ui_event)) {
                 if (ui_event.type != UI_KEY_PRESS)
                     continue;
+                if (const auto *binding = ch_browser_key_binding(options, ui_event.scancode)) {
+                    if (!hotkey && !ui_event.repeat &&
+                        (!binding->enabled || binding->enabled(context, &sel)))
+                        hotkey = binding;
+                    continue;
+                }
                 if (ui_event.scancode == 0x003B)
                     help_requested = true;
                 else if (ui_event.scancode == 0x000F)
@@ -715,12 +808,30 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                     delete_requested = true;
             }
 
+            const uint32_t held = nespad_state;
+            if (const auto *binding = ch_browser_pad_binding(options, held)) {
+                if (!hotkey && (held & ~previous_pad & binding->gamepad) &&
+                    (!binding->enabled || binding->enabled(context, &sel)))
+                    hotkey = binding;
+            }
+            previous_pad = held;
+            latched_pad &= held;
+            latched_pad |= held & ~ch_browser_unclaimed_pad(options, held);
+            if (hotkey) {
+                remember();
+                request.action = nullptr;
+                request.hotkey = hotkey->run;
+                input = 0;
+                ui_input_flush();
+                return CH_BROWSER_ACTION;
+            }
+
             if (footer_requested && ui_browser_footer_next())
-                draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                footer.draw(options, context, selection());
 
             if (help_requested) {
                 browser_help(callbacks);
-                draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                draw_filebrowser_header(basepath, tmp, sizeof(tmp));
             }
 
             if (view_requested && total_files > 0) {
@@ -730,7 +841,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                     input = 0;
                     file_viewer_run(tmp);
                     input = 0;
-                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                 }
             }
 
@@ -741,7 +852,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                     input = 0;
                     file_editor_run(tmp);
                     input = 0;
-                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                 }
             }
 
@@ -780,22 +891,32 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                     }
                     input = 0;
                     ui_input_flush();
-                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                 }
             }
 
+            const uint32_t pad = ch_browser_unclaimed_pad(options, nespad_state) & ~latched_pad;
+            const uint32_t raw_key = input;
+            // The legacy held-key value drops E0, but registrations use the
+            // real make code. Suppress either registered form only if down.
+            const bool claimed_key =
+                (ch_browser_key_binding(options, raw_key) && ui_input_key_down(raw_key)) ||
+                (ch_browser_key_binding(options, 0xe000u | raw_key) &&
+                 ui_input_key_down(0xe000u | raw_key));
+            const uint32_t key = claimed_key ? 0u : raw_key;
             if (!debounce) {
-                debounce = !(nespad_state & DPAD_START) && input != 0x1C;
+                debounce = !(nespad_state & DPAD_START) && raw_key != 0x1C;
             }
 
             // ESCAPE
-            if (nespad_state & DPAD_B || input == 0x01) {
+            if (pad & DPAD_B || key == 0x01) {
+                remember();
                 return CH_BROWSER_CLOSED;
             }
 
 #ifndef HID
             // F10 / gamepad A: expose the SD card as a USB MSC device.
-            if (nespad_state & DPAD_A || input == 0x44) {
+            if (pad & DPAD_A || key == 0x44) {
                 ui_message_box("SD Cardreader mode",
                                "Mounting SD Card. Use safe eject",
                                "to continue...", 40, 13, 1);
@@ -806,7 +927,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 if (!ch_services_sd_unmount()) {
                     ui_message_box("USB", "Unable to unmount SD", nullptr, 30, 12, 1);
                     sleep_ms(1000);
-                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                     continue;
                 }
                 init_pico_usb_drive();
@@ -826,7 +947,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             }
 #endif
 
-            if (nespad_state & DPAD_DOWN || input == 0x50) {
+            if (pad & DPAD_DOWN || key == 0x50) {
                 if (offset + (current_item + 1) < total_files) {
                     if (current_item + 1 < per_page) {
                         current_item++;
@@ -837,7 +958,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 }
             }
 
-            if (nespad_state & DPAD_UP || input == 0x48) {
+            if (pad & DPAD_UP || key == 0x48) {
                 if (current_item > 0) {
                     current_item--;
                 }
@@ -849,7 +970,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             int per_page2 = per_page >> 1;
 
             // PageDown
-            if (input == 0x51) {
+            if (key == 0x51) {
 
                 int max_visible = total_files - offset;              // сколько реально видно
                 int max_cursor  = max_visible > per_page ? per_page : max_visible;
@@ -872,7 +993,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 }
             }
             // PageUp
-            if (input == 0x49) {
+            if (key == 0x49) {
 
                 if (current_item >= per_page2) {
                     current_item -= per_page2;
@@ -889,12 +1010,12 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 }
             }
             // Home
-            if (input == 0x47) {
+            if (key == 0x47) {
                 offset = 0;
                 current_item = 0;
             }
             // End
-            if (input == 0x4F) {
+            if (key == 0x4F) {
                 if (total_files > 0) {
                     if (total_files > per_page) {
                         offset = total_files - per_page;
@@ -906,14 +1027,14 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 }
             }
 
-            if (nespad_state & DPAD_RIGHT || input == 0x4D || input == 0x7A) {
+            if (pad & DPAD_RIGHT || key == 0x4D || key == 0x7A) {
                 offset += per_page;
                 if (offset + (current_item + 1) > total_files) {
                     offset = total_files - (current_item + 1);
                 }
             }
 
-            if (nespad_state & DPAD_LEFT || input == 0x4B) {
+            if (pad & DPAD_LEFT || key == 0x4B) {
                 if (offset > per_page) {
                     offset -= per_page;
                 }
@@ -932,15 +1053,17 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             if (current_item >= visible) current_item = visible ? visible - 1 : 0;
             if (current_item < 0) current_item = 0;
 
-            if (visible && debounce && ((nespad_state & DPAD_START) != 0 || input == 0x1C)) {
+            if (visible && debounce && ((pad & DPAD_START) != 0 || key == 0x1C)) {
                 const auto &file_at_cursor = window.at(current_item);
 
                 if (file_at_cursor.is_directory) {
                     if (strcmp(file_at_cursor.filename, "..") == 0) {
                         const char* lastBackslash = strrchr(basepath, '\\');
                         if (lastBackslash != nullptr) {
+                            strcpy(request.location.filename, lastBackslash + 1);
                             const size_t length = lastBackslash - basepath;
                             basepath[length] = '\0';
+                            restore_location = true;
                         }
                     }
                     else {
@@ -948,7 +1071,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                             ui_message_box("Directory", "Path is too long", nullptr, 34, 12, 1);
                             sleep_ms(800);
                             debounce = false;
-                            draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                            draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                             continue;
                         }
                         strcpy(basepath, tmp);
@@ -960,15 +1083,15 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                 if (!build_path(tmp, sizeof(tmp), basepath, file_at_cursor.filename)) {
                     ui_message_box("File", "Path is too long", file_at_cursor.filename, 42, 12, 1);
                     sleep_ms(800);
-                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                 } else if (file_at_cursor.is_executable) {
-                    const auto kind = ch_browser_file_kind(callbacks, file_at_cursor.filename);
-                    const auto action = ch_browser_action(callbacks, kind);
+                    const auto action = ch_browser_file_action(callbacks, options, file_at_cursor.filename);
                     input = 0;
                     ui_input_flush();
                     if (action) {
-                        strcpy(request.path, tmp);
+                        remember();
                         request.action = action;
+                        request.hotkey = nullptr;
                         // Returning destroys the workspace and page before
                         // executing any ROM/UF2 callback.
                         return CH_BROWSER_ACTION;
@@ -982,10 +1105,11 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                     file_viewer_run(tmp);
                     input = 0;
                     debounce = false;
-                    draw_filebrowser_chrome(basepath, tmp, sizeof(tmp));
+                    draw_filebrowser_header(basepath, tmp, sizeof(tmp));
                 }
             }
 
+            footer.draw(options, context, selection());
             if (!visible) ui_status_draw("Empty directory", 11, 1);
             for (int i = 0; i < per_page; i++) {
                 uint8_t color = 11;
@@ -1015,15 +1139,44 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
     }
 }
 
-ch_browser_result_t ch_browser_run(const ch_browser_callbacks_t *callbacks) {
-    browser_request request{};
+ch_browser_result_t ch_browser_run_ex(const ch_browser_callbacks_t *callbacks,
+                                      const ch_browser_options_t *options) {
+    if (!ch_browser_options_valid(options)) return CH_BROWSER_ERROR;
+    // Keep the two path buffers and remembered filename off the small core0
+    // stack (2 KiB in standalone Resident). No persistent allocation.
+    std::unique_ptr<browser_request> storage(new (std::nothrow) browser_request{});
+    if (!storage) return CH_BROWSER_ERROR;
+    auto &request = *storage;
+    if (options && options->location) {
+        request.location = *options->location;
+        request.location.directory[sizeof(request.location.directory) - 1] = '\0';
+        request.location.filename[sizeof(request.location.filename) - 1] = '\0';
+    }
     bool resumed = false;
+    void *const context = callbacks ? callbacks->context : nullptr;
     for (;;) {
-        const auto result = browser_run_impl(callbacks, request, resumed);
+        const auto result = browser_run_impl(callbacks, options, request, resumed);
+        if (options && options->location && result != CH_BROWSER_ERROR)
+            *options->location = request.location;
         if (result != CH_BROWSER_ACTION) return result;
-        if (request.action(callbacks->context, request.path)) return CH_BROWSER_ACTION;
+        bool close;
+        if (request.hotkey) {
+            const ch_browser_selection_t sel = {request.location.directory,
+                *request.location.filename ? request.location.filename : nullptr,
+                request.path_valid ? request.path : nullptr, request.is_directory};
+            close = request.hotkey(context, &sel);
+        } else {
+            close = request.action(context, request.path);
+        }
+        if (close) return CH_BROWSER_ACTION;
+        input = 0;
+        ui_input_flush();
         resumed = true;
     }
+}
+
+ch_browser_result_t ch_browser_run(const ch_browser_callbacks_t *callbacks) {
+    return ch_browser_run_ex(callbacks, nullptr);
 }
 
 #ifndef CH_LAUNCHER_COMMON
