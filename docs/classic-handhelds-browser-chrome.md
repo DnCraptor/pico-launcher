@@ -3,10 +3,11 @@
 `src/ui/ui_browser_chrome.h` is the internal integration contract for the
 resident browser. It is not yet an exported fixed-address ABI.
 
-* Call `ui_browser_set_storage_services()` with the flags for ready services.
-  The stock launcher reports FLASH only after its JEDEC capacity probe
-  succeeds. PSRAM is not reported until the future PSRAM service is actually
-  initialized. The indicator is FLASH, PSRAM, FLASH/PSRAM, or absent. It is not
+* Call `ui_browser_set_storage_services()` with the flags for positively
+  detected storage or initialized application services. The stock launcher
+  reports FLASH only after its JEDEC capacity probe succeeds, and PSRAM
+  after the RP2350 CS1 read-ID probe succeeds. It does not allocate PSRAM or
+  leave its memory window enabled. The indicator is FLASH, PSRAM, FLASH/PSRAM, or absent. It is not
   the selected cartridge destination; that remains the application's choice.
 * Call `ui_browser_set_footer_items(items, count)` with additional key/label
   pairs. This borrows the array and strings, which must remain valid until

@@ -13,8 +13,13 @@ protocols remain unchanged.
   core lockout/IRQ disable. Allocation failure occurs before erase. This uses
   the existing launcher's allocator, not PSRAM. The buffer is freed on return;
   successful firmware installation resets the chip.
-* No PSRAM use or initialization has been added here. Its contents and all
-  cartridge placement decisions belong to the emulator.
+* Standalone RP2350 Resident probes PSRAM on CS1 before input/video/core1
+  startup, using the actual chip package and selected board profile. The
+  read-ID check runs from SRAM with IRQs disabled and restores QMI direct
+  mode and GPIO configuration. It leaves the chip in SPI mode; the next
+  guest initializes its own QPI/mapped interface. It does not write PSRAM,
+  test its capacity or introduce a PSRAM allocator. RP2040 skips this probe.
+  Its contents and cartridge placement decisions belong to the emulator.
 * The UI status badge is bracketed: [FLASH], [PSRAM], [FLASH/PSRAM].
 
 ## Subsequent runtime/linker work

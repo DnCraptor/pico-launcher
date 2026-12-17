@@ -282,6 +282,31 @@ int main() {
     // The backend caches geometry at binding, so rebind before this mode.
     assert(ui_video_bind(&video));
     assert(ch_browser_run_ex(&cb, &compact_options) == CH_BROWSER_CLOSED);
+    // A stock 53-column browser must fit USB on the same page, including
+    // the longest primary label ("Flash"), with no unnecessary Tab+.
+    strcpy(location.filename, "z.uF2");
+    const ch_browser_options_t stock_options{nullptr, 0, nullptr, 0, &location};
+    reset({
+        [] {
+#ifdef HID
+            assert(strstr(bottom, "Enter/START Flash F1 Help F3 View F4 Edit F8 Del") == bottom);
+            assert(!strstr(bottom, "USB"));
+#else
+            assert(!strcmp(bottom, "Ent/St Flash F1 Help F3 View F4 Edit F8 Del F10/A USB"));
+#endif
+            assert(!strstr(bottom, "Tab+"));
+            key(0x48);
+        },
+        [] {
+            assert(!strstr(bottom, "Tab+"));
+#ifndef HID
+            assert(!strcmp(bottom + 44, "F10/A USB"));
+#endif
+            key(0xc8); key(0x01);
+        }
+    });
+    assert(ch_browser_run_ex(&cb, &stock_options) == CH_BROWSER_CLOSED);
+
     columns = 120;
     assert(ui_video_bind(&video));
 

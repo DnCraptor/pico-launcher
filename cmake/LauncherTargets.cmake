@@ -186,6 +186,17 @@ function(ch_launcher_add_resident target)
     target_link_libraries(${target} PRIVATE hardware_dma)
 
     ch_launcher_apply_profile(${target} "${CH_PROFILE}")
+    # CS1 wiring follows the Game Boy board profiles. Select the GPIO by
+    # the actual RP2350 package at runtime, not the SDK's generic pico2 board.
+    if (NOT rp2040)
+        if (CH_PROFILE STREQUAL "m1p2")
+            set(psram_cs_a 19)
+        else()
+            set(psram_cs_a 8)
+        endif()
+        target_compile_definitions(${target} PRIVATE
+            CH_PSRAM_CS_A=${psram_cs_a} CH_PSRAM_CS_B=47)
+    endif()
     target_compile_definitions(${target} PRIVATE PICO_FLASH_SIZE_BYTES=16777216 FLASH_SIZE=${CH_FLASH_KIB})
     if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
         target_compile_options(${target} PRIVATE

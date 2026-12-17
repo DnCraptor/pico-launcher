@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = '''boot2/resident_reset_stub.S boot2/resident_high_vectors.S boot2/resident_high_vectors.c
- src/main.cpp src/fallback_video.cpp src/resident_services.cpp src/resident_api.cpp
+ src/main.cpp src/fallback_video.cpp src/resident_services.cpp src/resident_api.cpp src/resident_psram_probe.c
  src/ui/ui_video.c src/ui/ui_input.c src/tools/file_editor.c src/tools/file_viewer.c
  drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
  drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio
@@ -128,10 +128,10 @@ foreach(profile m1p2 m2p2 z0p2 PCp2)
                 message(FATAL_ERROR "Common is missing ${required}")
             endif()
         endforeach()
-        if(src MATCHES "/fallback_video.cpp|/resident_api.cpp|/drivers/(graphics|hdmi|st7789|tv|tv-software|vga-nextgen)/")
+        if(src MATCHES "/fallback_video.cpp|/resident_api.cpp|/resident_psram_probe.c|/drivers/(graphics|hdmi|st7789|tv|tv-software|vga-nextgen)/")
             message(FATAL_ERROR "Resident-only code leaked into Common: ${src}")
         endif()
-        if(def MATCHES "HDMI_BASE_PIN|VGA_BASE_PIN|TFT_.*PIN|PICO_FLASH_SIZE_BYTES|FLASH_SIZE=")
+        if(def MATCHES "HDMI_BASE_PIN|VGA_BASE_PIN|TFT_.*PIN|PICO_FLASH_SIZE_BYTES|FLASH_SIZE=|CH_PSRAM_CS_")
             message(FATAL_ERROR "Common overrides application video/flash settings: ${def}")
         endif()
         if(hid)
@@ -187,6 +187,15 @@ foreach(profile m1p2 m2p2 z0p2 PCp2)
             endforeach()
             if(NOT "DEP_EXT=\\\"${profile}\\\"" IN_LIST def OR NOT "PICO_FLASH_SIZE_BYTES=16777216" IN_LIST def)
                 message(FATAL_ERROR "Wrong profile ${def}")
+            endif()
+            if(profile STREQUAL "m1p2")
+                set(cs_a 19)
+            else()
+                set(cs_a 8)
+            endif()
+            if(NOT "CH_PSRAM_CS_A=${cs_a}" IN_LIST def OR NOT "CH_PSRAM_CS_B=47" IN_LIST def
+               OR NOT src MATCHES "/resident_psram_probe.c")
+                message(FATAL_ERROR "Wrong Resident PSRAM profile: ${profile}")
             endif()
             if(hid)
                 if(NOT "HID=1" IN_LIST def OR NOT "tinyusb_host" IN_LIST libs OR "tinyusb_device" IN_LIST libs)
@@ -264,13 +273,14 @@ def main():
             ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DPICO_PC=ON', '-DHID=ON']),
             ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DSOFTTV=ON']),
             ('m2p2-uf2-launcher-TV-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DTV=ON']),
-            ('m2p1-uf2-launcher-HDMI', []),  # Actual standalone defaults in current CMake.
+            ('m2p2-uf2-launcher-HDMI', []),  # Actual standalone defaults in current CMake.
+            ('m2p1-uf2-launcher-HDMI', ['-DPICO_PLATFORM=rp2040']),
             ('m1p1-uf2-launcher-VGA', ['-DPICO_PLATFORM=rp2040', '-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
             ('PCp1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040', '-DPICO_PC=ON', '-DHID=ON']),
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
                       f'-DEXPECTED_NAME={name}', *args)
-    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, nine standalone configurations, five rejection cases and INSTALLABLE chain).')
+    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, ten standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 
 if __name__ == '__main__':

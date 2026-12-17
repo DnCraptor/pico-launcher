@@ -13,7 +13,7 @@ enum {
     CH_UI_STORAGE_PSRAM = 2u
 };
 
-/* Report ready services, not merely hardware detected on the board. */
+/* Report positively detected storage or application-initialized services. */
 void ui_browser_set_storage_services(uint32_t services);
 void ui_browser_draw_header(const char *title);
 

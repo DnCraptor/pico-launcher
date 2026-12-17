@@ -38,6 +38,7 @@ using ch_services::input;
 #include "uf2_policy.h"
 #include "launcher_handoff_hw.h"
 #include "resident_api.h"
+#include "resident_psram_probe.h"
 #include "fallback_video.h"
 
 #define DISP_WIDTH (320)
@@ -459,7 +460,7 @@ public:
         const bool enter = !ch_browser_key_binding(options, 0x001c);
         const bool start = !ch_browser_pad_binding(options, DPAD_START);
         const char *run_label = "Run ";
-        if (options && selection.filename) {
+        if (selection.filename) {
             if (selection.is_directory) run_label = "Open ";
             else if (ch_browser_is_firmware(selection.filename)) run_label = "Flash ";
             else if (const auto *a = ch_browser_association(options, selection.filename)) {
@@ -469,7 +470,15 @@ public:
         // The primary action and registered app shortcuts take precedence.
         // Generic file utilities remain available on subsequent Tab pages.
         const size_t extra_count = count_ - 5;
-        bool changed = assign(items_[0], {enter && start ? (extra_count ? "Ent" : "Enter/START") :
+        const char *primary = extra_count ? "Ent" : "Enter/START";
+#ifndef HID
+        // The stock USB hint uses nine cells. Keep all six actions on the
+        // 53-column HDMI footer, including Open/Flash (one/two more cells
+        // than Run). The full Enter/START spelling is in F1 help.
+        if (!extra_count && ui_video_cols() <= 57u)
+            primary = "Ent/St";
+#endif
+        bool changed = assign(items_[0], {enter && start ? primary :
                                           enter ? "Enter" : start ? "START" : nullptr,
                                           enter || start ? run_label : nullptr});
         for (size_t i = 0; i < extra_count; ++i) {
@@ -1325,8 +1334,9 @@ int main() {
     const uint32_t ints = save_and_disable_interrupts();
     const bool flash_ready = ch_resident_service_api.flash_capacity_locked() != 0;
     restore_interrupts(ints);
-    ui_browser_set_storage_services(flash_ready ? CH_UI_STORAGE_FLASH : 0u);
-    // PSRAM is not initialized by this launcher yet. Do not advertise it.
+    const bool psram_present = ch_resident_psram_probe();
+    ui_browser_set_storage_services((flash_ready ? CH_UI_STORAGE_FLASH : 0u) |
+                                    (psram_present ? CH_UI_STORAGE_PSRAM : 0u));
 
     ch_resident_service_api.input_init();
 
