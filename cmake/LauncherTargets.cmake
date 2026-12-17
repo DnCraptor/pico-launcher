@@ -273,6 +273,7 @@ endfunction()
 # section of the application. Call in the directory creating the app, before
 # pico_add_extra_outputs(). Parent linker script must include the fragment
 # ch_resident_bundle.ld, AFTER RAM load images and BEFORE .flash_end.
+# ch_launcher_add_application_abi(app EMBED_RESIDENT) generates that layout.
 function(ch_launcher_embed_resident app resident)
     if (NOT TARGET "${app}" OR NOT TARGET "${resident}" OR app STREQUAL resident)
         message(FATAL_ERROR "Expected distinct application and resident targets")
@@ -321,6 +322,19 @@ function(ch_launcher_embed_resident app resident)
     add_custom_command(TARGET ${app} POST_BUILD
         COMMAND ${Python3_EXECUTABLE} "${tool}" verify --elf "$<TARGET_FILE:${app}>" --bundle "${blob}"
         VERBATIM)
+    # Use the same profile/video identifiers at runtime as in the packed header.
+    set(profiles m1p2 m2p2 z0p2 PCp2)
+    set(videos HDMI VGA TV TV-SOFT TFT-ST7789 TFT-ILI9341)
+    list(FIND profiles "${profile}" profile_id)
+    list(FIND videos "${video}" video_id)
+    if (profile_id LESS 0 OR video_id LESS 0)
+        message(FATAL_ERROR "Unknown embedded resident profile or video")
+    endif()
+    math(EXPR profile_id "${profile_id} + 1")
+    math(EXPR video_id "${video_id} + 1")
+    target_compile_definitions(${app} PRIVATE CH_EMBEDDED_RESIDENT=1
+        CH_EMBEDDED_PROFILE=${profile_id} CH_EMBEDDED_VIDEO=${video_id}
+        CH_EMBEDDED_FLAGS=${hid} PICO_FLASH_SIZE_BYTES=16777216)
     set_property(TARGET ${app} PROPERTY CH_LAUNCHER_BUNDLED TRUE)
 endfunction()
 
@@ -328,9 +342,12 @@ endfunction()
 # Reserve the entire final page of its first sector, after SDK boot metadata
 # and before reset/code. Keep the parent's selected flash/ram layout intact.
 function(ch_launcher_add_application_abi app)
-    cmake_parse_arguments(PARSE_ARGV 1 CH "" "LINKER_SCRIPT" "")
+    cmake_parse_arguments(PARSE_ARGV 1 CH "EMBED_RESIDENT" "LINKER_SCRIPT" "")
     if (CH_UNPARSED_ARGUMENTS OR CH_KEYWORDS_MISSING_VALUES OR NOT TARGET "${app}")
         message(FATAL_ERROR "Invalid application ABI arguments")
+    endif()
+    if (CH_EMBED_RESIDENT AND CH_LINKER_SCRIPT)
+        message(FATAL_ERROR "Embedded activation requires the default linker layout")
     endif()
     if (NOT CH_LINKER_SCRIPT)
         set(CH_LINKER_SCRIPT "${PICO_LINKER_SCRIPT_PATH}/memmap_default.ld")
@@ -351,6 +368,18 @@ function(ch_launcher_add_application_abi app)
         ASSERT(__ch_app_abi_end - __ch_app_abi_start == 32, \"invalid application ABI\");
         . = ORIGIN(FLASH) + 0x1000;
 ${anchor}" script "${script}")
+    if (CH_EMBED_RESIDENT)
+        if (NOT PICO_PLATFORM MATCHES "^rp2350(-arm-s)?$")
+            message(FATAL_ERROR "Embedded activation requires the default RP2350 ARM linker layout")
+        endif()
+        set(anchor "    .flash_end : {")
+        string(FIND "${script}" "${anchor}" position)
+        if (position LESS 0)
+            message(FATAL_ERROR "Application linker script has no SDK flash end anchor")
+        endif()
+        string(REPLACE "${anchor}" "    INCLUDE ch_resident_bundle.ld
+${anchor}" script "${script}")
+    endif()
     file(WRITE "${out}/memmap.ld" "${script}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CH_LINKER_SCRIPT}")
     pico_set_linker_script(${app} "${out}/memmap.ld")

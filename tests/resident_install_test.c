@@ -1,4 +1,5 @@
 #include "resident_activate.h"
+#include "launcher_owner.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,7 @@ typedef struct mock {
     uint32_t size, reads, writes, erases, fail_at;
     bool bad_alias, corrupt_program, bad_zero_alias;
     uint32_t replaces, replace_fail, corrupt_replace;
+    uint32_t real_bundle_off, real_reset;
     uint8_t mismapped[4096];
 } mock;
 
@@ -138,10 +140,11 @@ static bool replace_sector(void *ctx, uint32_t off, const uint8_t *sector) {
     assert((uintptr_t)sector < (uintptr_t)m->flash ||
            (uintptr_t)sector >= (uintptr_t)m->flash + m->size);
     // The high resident was completely staged before any archive/low write.
-    assert(!memcmp(m->flash+m->size-CH_BUNDLE_HIGH_MAX, m->flash+APP_OFF+64, HIGH_N));
+    const uint8_t *bundle=m->flash+(m->real_bundle_off ? m->real_bundle_off : APP_OFF);
+    assert(!memcmp(m->flash+m->size-CH_BUNDLE_HIGH_MAX, bundle+64, ch_bundle_le32(bundle+20)));
     if (off == 0) {
         assert(ch_bundle_le32(m->flash+m->size-CH_INSTALL_RESERVED+4092) == CH_INSTALL_ARCHIVE_MAGIC);
-        assert(ch_bundle_le32(m->flash+m->size-CH_INSTALL_RESERVED+4) == APP_RST);
+        assert(ch_bundle_le32(m->flash+m->size-CH_INSTALL_RESERVED+4) == (m->real_reset ? m->real_reset : APP_RST));
     }
     ++m->replaces;
     memset(m->flash+off, 0xff, 4096);
@@ -255,7 +258,56 @@ static void check_activation(uint32_t size) {
     free(m.flash);
 }
 
-int main(void) {
+/* Optional real SDK IMAGE_DEF / bundle fixture, using the binary and the
+ * two linker addresses. Tests four physical flash capacities and verifies
+ * the actual low hook, archive and owner handoff; no hardware needed. */
+static void check_real_image(const char *path, uint32_t bundle_start, uint32_t bundle_end) {
+    FILE *fp = fopen(path, "rb"); assert(fp);
+    assert(fseek(fp, 0, SEEK_END) == 0);
+    long length = ftell(fp);
+    assert(length > 4096 && length < (2u<<20) - CH_INSTALL_RESERVED);
+    rewind(fp);
+    uint8_t *image = malloc((size_t)length); assert(image);
+    assert(fread(image, 1, (size_t)length, fp) == (size_t)length);
+    fclose(fp);
+    assert(bundle_start >= CH_INSTALL_XIP_BASE+4096 && bundle_end > bundle_start &&
+           bundle_end-CH_INSTALL_XIP_BASE <= (uint32_t)length);
+    ch_bundle_view_t view;
+    assert(ch_bundle_validate(image+bundle_start-CH_INSTALL_XIP_BASE,
+                              bundle_end-bundle_start,&view));
+    uint32_t reset = ch_bundle_le32(image+4), scratch[1024];
+    for (uint32_t size=2u<<20; size<=16u<<20; size*=2) {
+        mock m={0}; m.flash=malloc(size); assert(m.flash); m.size=size;
+        memset(m.flash,0xff,size); memcpy(m.flash,image,(size_t)length);
+        m.real_bundle_off=bundle_start-CH_INSTALL_XIP_BASE; m.real_reset=reset;
+        ch_install_io_t io={&m,rd,er,pg};
+        ch_install_request_t r={CH_INSTALL_DIRECT,size,bundle_start,bundle_end,
+            CH_INSTALL_XIP_BASE+(uint32_t)length,reset,view.profile,view.video,view.flags};
+        assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_ACTIVATED);
+        assert(m.replaces==2 && ch_bundle_le32(m.flash+4)==view.reset);
+        assert(!memcmp(image,m.flash,4) && !memcmp(image+8,m.flash+8,(size_t)length-8));
+        const uint8_t *archive=m.flash+size-CH_INSTALL_RESERVED;
+        const uint8_t *high=m.flash+size-CH_BUNDLE_HIGH_MAX;
+        assert(!memcmp(image,archive,4092) && ch_bundle_le32(archive+4092)==CH_INSTALL_ARCHIVE_MAGIC);
+        assert(!memcmp(high,view.high_data,view.high_size));
+        const ch_launcher_owner_t owner={CH_HANDOFF_OWNER_READY,reset};
+        assert(ch_owner_matches(owner,false,CH_INSTALL_XIP_BASE,m.flash,archive,
+            (const ch_resident_abi_v2 *)high,(const ch_runtime_layout_v1 *)(high+24)));
+        r.owner=CH_INSTALL_RESIDENT;
+        assert(ch_install_activate(&r,&io,NULL,NULL)==CH_INSTALL_ACTIVE);
+        printf("real image: %u KiB flash, activation + owner verified\n",size/1024);
+        free(m.flash);
+    }
+    free(image);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 4) {
+        check_real_image(argv[1], (uint32_t)strtoul(argv[2],NULL,0),
+                        (uint32_t)strtoul(argv[3],NULL,0));
+        return 0;
+    }
+    assert(argc == 1);
     for(uint32_t size=1u<<20;size<=16u<<20;size*=2) {
         check_capacity(size);
         check_activation(size);

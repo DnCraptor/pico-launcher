@@ -108,3 +108,29 @@ ACTIVE check with a reclaimed bundle, using a 4 MiB host flash model.
 Physical activation/boot recovery requires hardware UAT with the first
 integrated application; a working standalone launcher alone does not prove
 the new activation path.
+
+## Direct RP2350 application integration
+
+For a normal low-linked SDK application, use
+`ch_launcher_add_application_abi(app EMBED_RESIDENT)` followed by the
+existing INSTALLABLE resident and `ch_launcher_embed_resident` builders.
+The latter supplies the exact packed profile/video/HID IDs and raises the
+SDK flash-write limit to 16 MiB. The actual chip capacity must still be
+validated (JEDEC/aliases); do not use that compile-time limit as cartridge
+capacity. The generated linker script reserves the bundle before the SDK
+end block, with no high flash blocks in the application's UF2.
+
+Game Boy uses this on regular P2 builds. It captures ROM boot info before
+SDK bootrom reset, consumes a valid Resident owner first, and otherwise
+checks the original ROM route, the low vector table and its own ABI
+menu entry with `ch_direct_boot_matches`. Only a normal direct or
+base-address flash-update boot is authorized; chained, relocated,
+partitioned, unknown, or pending TBYB boots are rejected. It invokes the
+existing activation bridge on core0 before the extra core, PSRAM and
+peripherals. Existing Resident ownership does not trigger an update.
+
+The first successful activation resets automatically. Retain the full
+bundle for now: do not put a cartridge across the SDK end metadata
+or reclaim sectors before proving subsequent ownership. RP2040 and the
+legacy relocated build continue using the existing owner handoff without
+embedded activation.
