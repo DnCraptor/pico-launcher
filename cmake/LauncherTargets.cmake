@@ -38,7 +38,7 @@ function(ch_launcher_target_io target scope root hid out)
 endfunction()
 
 # Create a separate, high-linked launcher ELF from source. The parent must
-# have already initialized Pico SDK for the same RP2350 ARM secure platform.
+# have already initialized Pico SDK for RP2040 or RP2350 ARM secure.
 # Image packing is optional via ch_launcher_embed_resident; no cross-CRT calls.
 # PROFILE is the existing board wiring profile, not PICO_BOARD.
 function(ch_launcher_add_resident target)
@@ -52,17 +52,27 @@ function(ch_launcher_add_resident target)
     if (NOT COMMAND pico_set_linker_script OR NOT TARGET pico_stdlib)
         message(FATAL_ERROR "Initialize Pico SDK before creating a launcher target")
     endif()
-    if (NOT PICO_PLATFORM MATCHES "^rp2350(-arm-s)?$")
-        message(FATAL_ERROR "Resident launcher currently requires RP2350 ARM secure; got ${PICO_PLATFORM}")
-    endif()
-    if (NOT CH_PROFILE MATCHES "^(PCp2|z0p2|m2p2|m1p2)$")
-        message(FATAL_ERROR "Unknown launcher profile: ${CH_PROFILE}")
+    set(rp2040 OFF)
+    if (PICO_PLATFORM STREQUAL "rp2040")
+        if (NOT CH_PROFILE MATCHES "^(PCp1|m2p1|m1p1)$")
+            message(FATAL_ERROR "Resident RP2040 requires a P1 profile")
+        endif()
+        if (CH_INSTALLABLE)
+            message(FATAL_ERROR "RP2040 embedded activation is not implemented yet")
+        endif()
+        set(rp2040 ON)
+    elseif (PICO_PLATFORM MATCHES "^rp2350(-arm-s)?$")
+        if (NOT CH_PROFILE MATCHES "^(PCp2|z0p2|m2p2|m1p2)$")
+            message(FATAL_ERROR "Resident RP2350 requires a P2 profile")
+        endif()
+    else()
+        message(FATAL_ERROR "Resident requires RP2040 or RP2350 ARM secure; got ${PICO_PLATFORM}")
     endif()
     if (NOT CH_VIDEO MATCHES "^(HDMI|VGA|TV|TV-SOFT|TFT-ST7789|TFT-ILI9341)$")
         message(FATAL_ERROR "Unknown launcher video mode: ${CH_VIDEO}")
     endif()
-    if (CH_PROFILE STREQUAL "PCp2" AND NOT CH_VIDEO STREQUAL "HDMI")
-        message(FATAL_ERROR "PCp2 requires HDMI")
+    if (CH_PROFILE MATCHES "^PCp[12]$" AND NOT CH_VIDEO STREQUAL "HDMI")
+        message(FATAL_ERROR "${CH_PROFILE} requires HDMI")
     endif()
     # Accept CMake's ordinary Boolean spellings, but reject absent/unknown values.
     string(TOUPPER "${CH_HID}" hid)
@@ -74,7 +84,11 @@ function(ch_launcher_add_resident target)
         message(FATAL_ERROR "Specify HID explicitly (ON or OFF)")
     endif()
     if (NOT DEFINED CH_FLASH_KIB)
-        set(CH_FLASH_KIB 4096)
+        if (rp2040)
+            set(CH_FLASH_KIB 2048)
+        else()
+            set(CH_FLASH_KIB 4096)
+        endif()
     endif()
     if (NOT CH_FLASH_KIB MATCHES "^[1-9][0-9]*$")
         message(FATAL_ERROR "FLASH_KIB must be a positive integer")
@@ -85,19 +99,47 @@ function(ch_launcher_add_resident target)
     set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${target}")
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${root}/src/*.cpp" "${root}/src/*.c")
     add_executable(${target} ${sources})
-    target_sources(${target} PRIVATE
-        "${root}/boot2/resident_high_vectors.S"
-        "${root}/boot2/resident_high_vectors.c"
-        "${root}/boot2/resident_reset_stub.S")
-    target_compile_definitions(${target} PRIVATE
-        CH_EXPERIMENTAL_HIGH_VECTORS=1
-        CH_EXPERIMENTAL_PRE_CRT=1
-        CH_EXPERIMENTAL_PRE_CRT_MENU=1
-        PICO_RUNTIME_SKIP_INIT_INSTALL_RAM_VECTOR_TABLE=1
-        PICO_CRT0_INCLUDE_PICOBIN_ENTRY_POINT_ITEM=0
-        PICO_CRT0_INCLUDE_PICOBIN_VECTOR_TABLE_ITEM=0)
-    set(CH_BOOT_VECTOR_INPUT "KEEP(*(.ch_boot_vectors))")
-    set(CH_HIGH_SDK_VECTOR_INPUT ". = ALIGN(512); KEEP(*(.vectors))")
+    set(CH_RAM_KIB 512)
+    set(CH_SCRATCH_X 0x20080000)
+    set(CH_SCRATCH_Y 0x20081000)
+    set(CH_MAILBOX_BYTES 0)
+    set(CH_P1_BOOT2 "")
+    set(CH_P1_TEXT_PREFIX "")
+    set(CH_P1_VECTOR_ASSERT "")
+    set(CH_BOOT_HEADER_INPUT "KEEP(*(.binary_info_header)) __binary_info_header_end = .; KEEP(*(.embedded_block)) __embedded_block_end = .;")
+    if (rp2040)
+        set(CH_RAM_KIB 256)
+        set(CH_SCRATCH_X 0x20040000)
+        set(CH_SCRATCH_Y 0x20041000)
+        set(CH_MAILBOX_BYTES 8)
+        set(CH_BOOT_VECTOR_INPUT "")
+        set(CH_BOOT_HEADER_INPUT "")
+        set(CH_HIGH_SDK_VECTOR_INPUT "")
+        set(CH_P1_BOOT2 ".boot2 : { __boot2_start__ = .; KEEP(*(.boot2)) __boot2_end__ = .; } > BOOT2 ASSERT(SIZEOF(.boot2) == 256, \"invalid BOOT2\")")
+        set(CH_P1_TEXT_PREFIX ". = ALIGN(256); __logical_binary_start = .; KEEP(*(.vectors)) KEEP(*(.binary_info_header)) __binary_info_header_end = .; __embedded_block_end = .;")
+        set(CH_P1_VECTOR_ASSERT "ASSERT(__vectors == 0x10FC0100, \"RP2040 resident vectors moved\")")
+        # Reuse the SDK-selected Flash setup, overriding only its exit helper.
+        file(MAKE_DIRECTORY "${out}/boot2_helpers")
+        configure_file("${root}/boot2/exit_from_boot2.S" "${out}/boot2_helpers/exit_from_boot2.S" COPYONLY)
+        pico_clone_default_boot_stage2(${target}_boot2)
+        target_include_directories(${target}_boot2 BEFORE PRIVATE "${out}")
+        target_compile_definitions(${target}_boot2 PRIVATE CUSTOM_XIP_BASE=0x10FC0100 PICO_FLASH_SPI_CLKDIV=4)
+        pico_set_boot_stage2(${target} ${target}_boot2)
+    else()
+        target_sources(${target} PRIVATE
+            "${root}/boot2/resident_high_vectors.S"
+            "${root}/boot2/resident_high_vectors.c"
+            "${root}/boot2/resident_reset_stub.S")
+        target_compile_definitions(${target} PRIVATE
+            CH_EXPERIMENTAL_HIGH_VECTORS=1
+            CH_EXPERIMENTAL_PRE_CRT=1
+            CH_EXPERIMENTAL_PRE_CRT_MENU=1
+            PICO_RUNTIME_SKIP_INIT_INSTALL_RAM_VECTOR_TABLE=1
+            PICO_CRT0_INCLUDE_PICOBIN_ENTRY_POINT_ITEM=0
+            PICO_CRT0_INCLUDE_PICOBIN_VECTOR_TABLE_ITEM=0)
+        set(CH_BOOT_VECTOR_INPUT "KEEP(*(.ch_boot_vectors))")
+        set(CH_HIGH_SDK_VECTOR_INPUT ". = ALIGN(512); KEEP(*(.vectors))")
+    endif()
     if (CH_INSTALLABLE)
         target_compile_definitions(${target} PRIVATE CH_INSTALLABLE_RESIDENT=1)
         set_property(TARGET ${target} PROPERTY CH_LAUNCHER_INSTALLABLE TRUE)

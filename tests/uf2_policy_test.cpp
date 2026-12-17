@@ -8,6 +8,10 @@ int main() {
         const uint32_t size = 1u << n;
         const uint32_t limit = size - reserved_size;
         assert(capacity(0xef, 0x40, n) == size);
+        assert(classify(xip_base, 256, family_present, family_rp2040, size, family_rp2040) == action::program);
+        assert(classify(xip_base, 256, family_present, family_arm_s, size, family_rp2040) == action::reject);
+        assert(classify(xip_base + zero_offset, 256, family_present, family_rp2040, size, family_rp2040) == action::reserved);
+        assert(classify(xip_base + xip_size - 256, 256, family_present, family_absolute, size, family_rp2040) == action::reject);
         assert(classify(xip_base, 256, family_present, family_arm_s, size) == action::program);
         assert(classify(xip_base + limit - 256, 256, family_present, family_arm_s, size) == action::program);
         const auto boundary = classify(xip_base + limit, 256, family_present, family_arm_s, size);

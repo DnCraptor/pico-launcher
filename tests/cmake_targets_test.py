@@ -31,6 +31,17 @@ function(pico_sdk_init)
         add_library(${lib} INTERFACE)
     endforeach()
 endfunction()
+function(pico_clone_default_boot_stage2 target)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${target}.S" "")
+    add_executable(${target} "${CMAKE_CURRENT_BINARY_DIR}/${target}.S")
+endfunction()
+function(pico_set_boot_stage2 target boot)
+    get_target_property(def ${boot} COMPILE_DEFINITIONS)
+    if(NOT "CUSTOM_XIP_BASE=0x10FC0100" IN_LIST def)
+        message(FATAL_ERROR "Wrong RP2040 boot2 destination")
+    endif()
+    set_property(TARGET ${target} PROPERTY TEST_BOOT2 "${boot}")
+endfunction()
 function(pico_set_linker_script target script)
     if(NOT EXISTS "${script}")
         message(FATAL_ERROR "Missing linker script")
@@ -232,6 +243,7 @@ def main():
         shutil.copy(ROOT / 'CMakeLists.txt', launcher)
         shutil.copytree(ROOT / 'cmake', launcher / 'cmake')
         shutil.copytree(ROOT / 'tools', launcher / 'tools')
+        shutil.copytree(ROOT / 'boot2', launcher / 'boot2')
         (launcher / 'memmap.ld.in').write_text('/* linker stub */\n')
         (launcher / 'pico_sdk_import.cmake').write_text(SDK + '\nif(NOT PICO_PLATFORM)\nset(PICO_PLATFORM rp2350-arm-s)\nendif()\n')
         for source in SOURCES:
@@ -240,7 +252,7 @@ def main():
             path.touch()
         (launcher.parent / 'CMakeLists.txt').write_text(PARENT)
         configure(launcher.parent, base / 'parent-build')
-        configure(launcher.parent, base / 'bad-platform', '-DBAD_PLATFORM=ON', error='requires RP2350 ARM secure')
+        configure(launcher.parent, base / 'bad-platform', '-DBAD_PLATFORM=ON', error='requires a P1 profile')
         configure(launcher.parent, base / 'bad-profile', '-DBAD_PROFILE=ON', error='PCp2 requires HDMI')
         configure(launcher.parent, base / 'bad-hid', '-DBAD_HID=ON', error='Specify HID explicitly')
         configure(launcher.parent, base / 'bad-common', '-DBAD_COMMON=ON', error='Specify HID explicitly')
@@ -252,10 +264,13 @@ def main():
             ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PC=ON']),
             ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DHDMI=OFF', '-DSOFTTV=ON']),
             ('m2p2-uf2-launcher-TV-HID', ['-DHDMI=OFF', '-DTV=ON']),
+            ('m2p1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040']),
+            ('m1p1-uf2-launcher-VGA', ['-DPICO_PLATFORM=rp2040', '-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
+            ('PCp1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040', '-DPICO_PC=ON']),
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
                       f'-DEXPECTED_NAME={name}', *args)
-    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, six standalone configurations, five rejection cases and INSTALLABLE chain).')
+    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, nine standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 
 if __name__ == '__main__':

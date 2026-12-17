@@ -11,10 +11,9 @@ function(ch_launcher_apply_profile target profile)
     if (ARGC GREATER 3 AND ARGV3 STREQUAL "IO_ONLY")
         set(include_video OFF)
     endif()
-    # P1 and P2 share these SD/PS2/NES pinouts. Only reuse the I/O map:
-    # RP2040 resident video and boot layout are not enabled here.
+    # P1 and P2 share the pin maps; preserve the selected profile name.
     set(pin_profile "${profile}")
-    if (NOT include_video AND profile MATCHES "^(PC|m1|m2)p1$")
+    if (profile MATCHES "^(PC|m1|m2)p1$")
         string(REGEX REPLACE "p1$" "p2" pin_profile "${profile}")
     endif()
     if (pin_profile STREQUAL "PCp2")

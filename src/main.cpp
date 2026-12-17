@@ -45,6 +45,28 @@ using ch_services::input;
 #define ZERO_BLOCK_OFFSET uf2_policy::zero_offset
 #define ZERO_BLOCK_ADDRESS (XIP_BASE + ZERO_BLOCK_OFFSET)
 
+#if PICO_RP2040
+#include "hardware/regs/m0plus.h"
+static constexpr uint32_t app_vector_offset = 0x100u;
+static constexpr uint32_t sram_end = 0x20042000u;
+static constexpr uint32_t mailbox_end = 0x20040000u;
+static constexpr uint32_t app_family = uf2_policy::family_rp2040;
+#define CH_APP_VTOR_OFFSET M0PLUS_VTOR_OFFSET
+#else
+static constexpr uint32_t app_vector_offset = 0u;
+static constexpr uint32_t sram_end = 0x20082000u;
+static constexpr uint32_t mailbox_end = 0x20080000u;
+static constexpr uint32_t app_family = uf2_policy::family_arm_s;
+#define CH_APP_VTOR_OFFSET M33_VTOR_OFFSET
+#endif
+static constexpr uint32_t app_vector_in_sector(uint32_t image_offset) {
+    return image_offset ? 0u : app_vector_offset;
+}
+static bool first_pages_present(uint16_t pages, uint32_t image_offset) {
+    const uint16_t required = 1u | (1u << (app_vector_in_sector(image_offset) / 256u));
+    return (pages & required) == required;
+}
+
 typedef struct UF2_Block_t {
     // 32 byte header
     uint32_t magicStart0;
@@ -104,12 +126,12 @@ static sector_result read_sector(FIL *f, uint8_t *buffer, uint32_t flash_size,
             block.magicStart1 != 0x9e5d5157u || block.magicEnd != 0x0ab16f30u)
             return sector_result::error;
         const auto action = uf2_policy::classify(block.targetAddr, block.payloadSize,
-                                                block.flags, block.fileSize, flash_size);
+                                                block.flags, block.fileSize, flash_size, app_family);
         if (action == uf2_policy::action::reject)
             return sector_result::error;
         // picotool's absolute workaround block has its own numbering.
         if (action == uf2_policy::action::skip &&
-            uf2_policy::is_absolute_workaround(block.targetAddr, block.flags, block.fileSize))
+            uf2_policy::is_absolute_workaround(block.targetAddr, block.flags, block.fileSize, app_family))
             continue;
         const uint32_t offset = block.targetAddr - XIP_BASE;
         const uint32_t base = offset & ~(FLASH_SECTOR_SIZE - 1u);
@@ -140,10 +162,10 @@ static sector_result read_sector(FIL *f, uint8_t *buffer, uint32_t flash_size,
 static bool valid_application_vector(const uint8_t *buffer, uint32_t image_offset,
                                      uint32_t flash_size) {
     uint32_t vector[2];
-    memcpy(vector, buffer, sizeof(vector));
+    memcpy(vector, buffer + app_vector_in_sector(image_offset), sizeof(vector));
     const uint32_t reset = vector[1] & ~1u;
-    return !(vector[0] & 3u) && vector[0] > 0x20000000u && vector[0] <= 0x20082000u &&
-           (vector[1] & 1u) && reset >= XIP_BASE + image_offset &&
+    return !(vector[0] & 3u) && vector[0] > 0x20000000u && vector[0] <= sram_end &&
+           (vector[1] & 1u) && reset >= XIP_BASE + image_offset + app_vector_in_sector(image_offset) &&
            reset < XIP_BASE + flash_size - uf2_policy::reserved_size;
 }
 
@@ -163,11 +185,11 @@ static bool preflight_uf2(FIL *f, uint8_t *buffer, uint32_t flash_size,
         if (result == sector_result::end)
             break;
         if (first) {
-            if (sector != image_offset || !(pages & 1u) ||
+            if (sector != image_offset || !first_pages_present(pages, image_offset) ||
                 !valid_application_vector(buffer, image_offset, flash_size))
                 return false;
             uint32_t reset;
-            memcpy(&reset, buffer + 4, sizeof(reset));
+            memcpy(&reset, buffer + app_vector_in_sector(image_offset) + 4, sizeof(reset));
             reset_offset = (reset & ~1u) - XIP_BASE;
             ch_launcher_abi_v1 abi;
             memcpy(&abi, buffer + CH_LAUNCHER_ABI_OFFSET, sizeof(abi));
@@ -230,6 +252,11 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
         return true;
     }
 
+#if PICO_RP2040
+    const uint32_t archive_offset = flash_size - uf2_policy::reserved_size;
+#else
+    const uint32_t archive_offset = ZERO_BLOCK_OFFSET;
+#endif
     multicore_lockout_start_blocking();
     ints = save_and_disable_interrupts();
     bool reserved = false, failed = false, first = true;
@@ -243,7 +270,7 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
             break;
         }
         if (result == sector_result::error || (reserved && !bundle) ||
-            (first ? (flash_target_offset != image_offset || !(pages & 1u) ||
+            (first ? (flash_target_offset != image_offset || !first_pages_present(pages, image_offset) ||
                       !valid_application_vector(buffer, image_offset, flash_size)) :
                      flash_target_offset <= previous)) {
             failed = true;
@@ -257,14 +284,20 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
             v[1023] = 0x3836d91a; // MAGIC 2
             // Save the original application vector, never the incoming loader.
             if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
-                flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
-                flash_range_program(ZERO_BLOCK_OFFSET, buffer, FLASH_SECTOR_SIZE);
+                flash_range_erase(archive_offset, FLASH_SECTOR_SIZE);
+                flash_range_program(archive_offset, buffer, FLASH_SECTOR_SIZE);
                 if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
                     failed = true;
                     break;
                 }
             }
+#if PICO_RP2040
+            // BOOT2 always vectors into the high resident. Preserve its
+            // complete checksummed 256-byte image, not the app's BOOT2.
+            memcpy(buffer, (const void*)XIP_BASE, app_vector_offset);
+#else
             v[1] = *(uint32_t*)(XIP_BASE + 4); // preserve resident Reset
+#endif
             v[1023] = nm;
         }
         if (memcmp32((uint32_t*)buffer, (uint32_t*)(flash_target_offset + XIP_BASE), FLASH_SECTOR_SIZE)) {
@@ -279,8 +312,8 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
             uint32_t *v = (uint32_t*)buffer;
             v[1023] = 0x3836d91b; // MAGIC 5
             if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
-                flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
-                flash_range_program(ZERO_BLOCK_OFFSET, buffer, FLASH_SECTOR_SIZE);
+                flash_range_erase(archive_offset, FLASH_SECTOR_SIZE);
+                flash_range_program(archive_offset, buffer, FLASH_SECTOR_SIZE);
                 if (memcmp32((uint32_t*)buffer, (uint32_t*)ZERO_BLOCK_ADDRESS, FLASH_SECTOR_SIZE)) {
                     failed = true;
                     break;
@@ -293,7 +326,7 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
     }
     // A failed second pass must not advertise a bootable, partially written app.
     if (failed && !first)
-        flash_range_erase(ZERO_BLOCK_OFFSET, FLASH_SECTOR_SIZE);
+        flash_range_erase(archive_offset, FLASH_SECTOR_SIZE);
     restore_interrupts(ints);
     multicore_lockout_end_blocking();
     #ifdef PICO_DEFAULT_LED_PIN
@@ -309,7 +342,7 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
         f_close(&file);
     }
 
-    *(uint32_t*)(0x20000000 + (512 << 10) - 8) = 0x383da910; // magic3
+    *(uint32_t*)(mailbox_end - 8) = 0x383da910; // magic3
     watchdog_enable(100, true);
     while(1);
     __unreachable();
@@ -1015,8 +1048,8 @@ static bool application_has_menu(void) {
 
 __attribute__((constructor))
 static void before_main(void) {
-    volatile uint32_t *const ui_magic = (volatile uint32_t*)(0x20000000 + (512 << 10) - 4);
-    volatile uint32_t *const boot_magic = (volatile uint32_t*)(0x20000000 + (512 << 10) - 8);
+    volatile uint32_t *const ui_magic = (volatile uint32_t*)(mailbox_end - 4);
+    volatile uint32_t *const boot_magic = (volatile uint32_t*)(mailbox_end - 8);
     const uint32_t command = ch_handoff_pending();
     if (command == CH_HANDOFF_FLASH) {
         // Explicit app request takes precedence over stale legacy SRAM words.
@@ -1048,13 +1081,13 @@ static void before_main(void) {
                 "ldmia r0, {r0, r1}\n"
                 "msr msp, r0\n"
                 "bx r1\n"
-                :: [start] "r" (XIP_BASE + (64ul << 10)), [vtable] "X" (PPB_BASE + M33_VTOR_OFFSET)
+                :: [start] "r" (XIP_BASE + (64ul << 10)), [vtable] "X" (PPB_BASE + CH_APP_VTOR_OFFSET)
             );
         } else {
             // The application's flash vectors remain at the low address.
             // Reset is taken from its archived original first sector.
             asm volatile (
-#if CH_EXPERIMENTAL_HIGH_VECTORS
+#if CH_EXPERIMENTAL_HIGH_VECTORS || PICO_RP2040
                 "ldr r0, =%[app_vtor]\n"
                 "ldr r1, =%[vtor_reg]\n"
                 "str r0, [r1]\n"
@@ -1065,9 +1098,9 @@ static void before_main(void) {
                 "ldmia r0, {r0, r1}\n"
                 "msr msp, r0\n"
                 "bx r1\n"
-                :: [zb_addr] "X" (ZERO_BLOCK_ADDRESS)
-#if CH_EXPERIMENTAL_HIGH_VECTORS
-                , [app_vtor] "X" (XIP_BASE), [vtor_reg] "X" (PPB_BASE + M33_VTOR_OFFSET)
+                :: [zb_addr] "X" (ZERO_BLOCK_ADDRESS + app_vector_offset)
+#if CH_EXPERIMENTAL_HIGH_VECTORS || PICO_RP2040
+                , [app_vtor] "X" (XIP_BASE + app_vector_offset), [vtor_reg] "X" (PPB_BASE + CH_APP_VTOR_OFFSET)
                 : "r0", "r1", "memory"
 #endif
             );
@@ -1142,9 +1175,9 @@ int main() {
     }
 
     // external magic to force UI
-	bool magic = *(uint32_t*)(0x20000000 + (512 << 10) - 4) == 0x17F00FFF;
+	bool magic = *(uint32_t*)(mailbox_end - 4) == 0x17F00FFF;
     if (magic) {
-        *(uint32_t*)(0x20000000 + (512 << 10) - 4) = 0;
+        *(uint32_t*)(mailbox_end - 4) = 0;
     } else {
         // not yet flashed (internal magics)
         magic = ((uint32_t*)ZERO_BLOCK_ADDRESS)[1023] != 0x3836d91a // MAGIC 2
@@ -1190,7 +1223,7 @@ int main() {
         }
     }
 
-    *(uint32_t*)(0x20000000 + (512 << 10) - 8) = 0x383da910; // magic 3
+    *(uint32_t*)(mailbox_end - 8) = 0x383da910; // magic 3
     watchdog_enable(100, true);
     while(1);
     __unreachable();

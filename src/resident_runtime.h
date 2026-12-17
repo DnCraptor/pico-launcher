@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "launcher_abi.h"
 
-/* This manifest describes the independently linked RP2350 resident image.
+/* This manifest describes the independently linked resident image.
  * It is metadata, NOT permission to call the resident code from another CRT.
  * Keep the first 24-byte P2 boot descriptor unchanged. */
 #define CH_RUNTIME_ADDRESS (CH_RESIDENT_ABI_ADDRESS + 24u)
@@ -42,19 +42,20 @@ static inline int ch_runtime_layout_valid(const ch_runtime_layout_v1 *p) {
         p->api_address == CH_RUNTIME_ADDRESS + sizeof(*p) &&
         p->api_address <= p->flash_end && p->api_size == 48u &&
         p->api_size <= p->flash_end - p->api_address &&
-        p->ram_start == 0x20000000u && p->heap_limit == 0x20080000u &&
+        p->ram_start == 0x20000000u &&
+        ((p->heap_limit == 0x20080000u && p->scratch_x_start == 0x20080000u) ||
+         (p->heap_limit == 0x2003fff8u && p->scratch_x_start == 0x20040000u)) &&
         p->ram_start <= p->data_start && p->data_start <= p->data_end &&
         p->data_end <= p->bss_start && p->bss_start <= p->bss_end &&
         p->bss_end <= p->heap_start && p->heap_start <= p->ram_static_end &&
         p->ram_static_end <= p->heap_limit &&
-        p->scratch_x_start == 0x20080000u &&
         p->scratch_x_start <= p->scratch_x_end &&
         p->scratch_x_end <= p->stack1_bottom && p->stack1_bottom <= p->stack1_top &&
-        p->stack1_top == 0x20081000u &&
-        p->scratch_y_start == 0x20081000u &&
+        p->stack1_top == p->scratch_x_start + 4096u &&
+        p->scratch_y_start == p->stack1_top &&
         p->scratch_y_start <= p->scratch_y_end &&
         p->scratch_y_end <= p->stack0_bottom && p->stack0_bottom <= p->stack0_top &&
-        p->stack0_top == 0x20082000u &&
+        p->stack0_top == p->scratch_y_start + 4096u &&
         ch_runtime_copy_range_valid(p->data_start, p->data_end, p->data_load,
             p->flash_start, p->flash_end) &&
         ch_runtime_copy_range_valid(p->scratch_x_start, p->scratch_x_end,
