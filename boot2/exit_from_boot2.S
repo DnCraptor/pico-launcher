@@ -27,6 +27,10 @@ vector_into_flash:
     str r0, [r1]
     ldmia r0, {r0, r1}
     msr msp, r0
+#ifdef CUSTOM_RESET_ENTRY
+    // Leave the SDK table intact; dispatch before its Reset/CRT.
+    ldr r1, =CUSTOM_RESET_ENTRY
+#endif
     bx r1
 
 #endif

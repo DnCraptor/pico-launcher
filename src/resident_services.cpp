@@ -5,6 +5,9 @@
 #include "nespad.h"
 #include "ff.h"
 #include "uf2_policy.h"
+#ifndef CH_LAUNCHER_COMMON
+#include "launcher_handoff_hw.h"
+#endif
 extern "C" {
 #include "ps2.h"
 #include "ui/ui_input.h"
@@ -81,6 +84,26 @@ bool __time_critical_func(handleScancode)(const uint32_t ps2scancode) {
     // set it on make and clear it only on the matching break.
     const uint8_t raw_scancode = (uint8_t)ps2scancode;
     const uint8_t scancode = raw_scancode & 0x7F;
+
+#ifndef CH_LAUNCHER_COMMON
+    // Resident owns this keyboard. Do not also handle DEL as a file action.
+    const uint8_t reset_mods = UI_MOD_CTRL | UI_MOD_ALT;
+    if (!(raw_scancode & 0x80u) && scancode == 0x53u &&
+        (ui_input_modifiers() & reset_mods) == reset_mods) {
+#if PICO_RP2040
+        constexpr uintptr_t mailbox = 0x2003fff8u;
+#else
+        constexpr uintptr_t mailbox = 0x2007fff8u;
+#endif
+        ch_handoff_clear();
+        volatile uint32_t *const magic = (volatile uint32_t *)mailbox;
+        magic[0] = 0;           // no pending application jump
+        magic[1] = 0x17f00fff; // force launcher UI on restart
+        __asm volatile ("dmb" ::: "memory");
+        watchdog_reboot(0, 0, 0);
+        for (;;) tight_loop_contents();
+    }
+#endif
 
     // Keep the launcher's existing held-key model while the viewer/editor use
     // the event queue. Clear only the release of the currently active key.
