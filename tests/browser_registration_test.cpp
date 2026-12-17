@@ -11,6 +11,7 @@
 #include <vector>
 
 static char bottom[121];
+static uint32_t columns = 120;
 static bool directory_open;
 static bool empty_root;
 static unsigned next_entry;
@@ -21,7 +22,7 @@ uint32_t nespad_state;
 volatile uint32_t ch_services::input;
 
 static bool geometry(void *, ui_video_info_t *info) {
-    info->cols = 120; info->rows = 8;
+    info->cols = columns; info->rows = 8;
     return true;
 }
 static void draw(void *, const char *s, uint32_t n,
@@ -40,7 +41,8 @@ static void reset(std::initializer_list<std::function<void()>> script) {
     nespad_state = ch_services::input = 0;
     ui_input_set_blocked(true); ui_input_set_blocked(false);
     empty_root = false;
-    memset(bottom, ' ', 120);
+    memset(bottom, ' ', columns);
+    bottom[columns] = '\0';
     assert(!directory_open);
 }
 
@@ -165,11 +167,11 @@ int main() {
     // R is a fresh make only. Failed action restores the exact entry and
     // the registered Rec hint disappears when the palette is selected.
     reset({
-        [] { assert(strstr(bottom, "Play") && strstr(bottom, "RRec") && strstr(bottom, "PReplay")); key(0x13); },
+        [] { assert(strstr(bottom, "Play") && strstr(bottom, "R Rec") && strstr(bottom, "P Replay")); key(0x13); },
         [] { key(0x13); }, // typematic after false (no duplicate callback)
         [] { key(0x93); tap(0x19); },
         [] { key(0x48); },
-        [] { assert(strstr(bottom, "Import") && !strstr(bottom, "RRec") && !strstr(bottom, "PReplay")); key(0xc8); tap(0x13); },
+        [] { assert(strstr(bottom, "Import") && !strstr(bottom, "R Rec") && !strstr(bottom, "P Replay")); key(0xc8); tap(0x13); },
         [] { key(0x1c); },
         [] { assert(strstr(bottom, "Import")); key(0x9c); tap(0x44); }
     });
@@ -230,7 +232,7 @@ int main() {
     const ch_browser_hotkey_t disabled{0, DPAD_B, {"B", "Demo "}, never, demo};
     const ch_browser_options_t disabled_opts{assoc, 4, &disabled, 1, &location};
     reset({
-        [] { assert(!strstr(bottom, "BDemo")); nespad_state = DPAD_B; },
+        [] { assert(!strstr(bottom, "B Demo")); nespad_state = DPAD_B; },
         [] { nespad_state = 0; key(0x01); }
     });
     assert(ch_browser_run_ex(&cb, &disabled_opts) == CH_BROWSER_CLOSED);
@@ -242,6 +244,46 @@ int main() {
     reset({[] { nespad_state = DPAD_B; }}); empty_root = true;
     assert(ch_browser_run_ex(&cb, &options) == CH_BROWSER_ACTION);
     assert(ctx.demo == 1 && !*location.directory && !*location.filename);
+
+    // The 53-column Game Boy HDMI browser must show all primary app
+    // shortcuts on its first page, not leave them behind generic utilities.
+    columns = 53;
+    strcpy(location.directory, "\\GB");
+    strcpy(location.filename, "title.GbC");
+    const ch_browser_hotkey_t compact[] = {
+        {0x13, 0, {"R", "Rec"}, enabled_rom, record},
+        {0x19, 0, {"P", "Play"}, enabled_rom, play},
+        {0x44, DPAD_START | DPAD_SELECT, {"F10", "Menu"}, nullptr, menu},
+        {0, DPAD_SELECT, {"Sel", "Prev"}, nullptr, previous},
+        {0x30, DPAD_B, {"B/X", "Demo"}, nullptr, demo}
+    };
+    const ch_browser_association_t compact_assoc[] = {{"gbc", rom, "Run "}};
+    const ch_browser_options_t compact_options{compact_assoc, 1, compact, 5, &location};
+    reset({
+        [] {
+            assert(strstr(bottom, "Ent Run R Rec P Play F10 Menu Sel Prev B/X Demo") == bottom);
+            assert(!strcmp(bottom + 49, "Tab+"));
+            tap(0x0f);
+        },
+        [] {
+            assert(strstr(bottom, "F1 Help F3 View F4 Edit F8 Del"));
+            tap(0x0f);
+        },
+        [] {
+            assert(strstr(bottom, "Ent Run R Rec P Play F10 Menu Sel Prev B/X Demo") == bottom);
+            key(0x50);
+        },
+        [] {
+            assert(strstr(bottom, "Ent Flash F10 Menu Sel Prev B/X Demo") == bottom);
+            assert(!strstr(bottom, "R Rec") && !strstr(bottom, "P Play"));
+            key(0x01);
+        }
+    });
+    // The backend caches geometry at binding, so rebind before this mode.
+    assert(ui_video_bind(&video));
+    assert(ch_browser_run_ex(&cb, &compact_options) == CH_BROWSER_CLOSED);
+    columns = 120;
+    assert(ui_video_bind(&video));
 
     // Registrations are scoped. A second legacy invocation uses stock B.
     reset({[] { nespad_state = DPAD_B; }}); empty_root = true;

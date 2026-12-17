@@ -21,7 +21,7 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-set(PICO_PLATFORM "rp2040" CACHE STRING "Board type")
+set(PICO_PLATFORM "rp2350" CACHE STRING "Board type")
 
 if (PICO_PLATFORM STREQUAL "rp2040")
     set(PICO_BOARD pico CACHE STRING "Board type")

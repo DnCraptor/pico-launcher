@@ -466,25 +466,29 @@ public:
                 if (a->label) run_label = a->label;
             }
         }
-        bool changed = assign(items_[0], {enter && start ? "Enter/START" :
+        // The primary action and registered app shortcuts take precedence.
+        // Generic file utilities remain available on subsequent Tab pages.
+        const size_t extra_count = count_ - 5;
+        bool changed = assign(items_[0], {enter && start ? (extra_count ? "Ent" : "Enter/START") :
                                           enter ? "Enter" : start ? "START" : nullptr,
                                           enter || start ? run_label : nullptr});
-        changed |= assign(items_[1], ch_browser_key_binding(options, 0x003b)
-                                      ? ui_footer_item_t{} : ui_footer_item_t{"F1", "Help "});
-        changed |= assign(items_[2], ch_browser_key_binding(options, 0x003d)
-                                      ? ui_footer_item_t{} : ui_footer_item_t{"F3", "View "});
-        changed |= assign(items_[3], ch_browser_key_binding(options, 0x003e)
-                                      ? ui_footer_item_t{} : ui_footer_item_t{"F4", "Edit "});
+        for (size_t i = 0; i < extra_count; ++i) {
+            const auto &key = options->hotkeys[i];
+            changed |= assign(items_[i + 1], !key.enabled || key.enabled(context, &selection)
+                                             ? key.hint : ui_footer_item_t{});
+        }
+        ui_footer_item_t *utilities = items_ + 1 + extra_count;
+        changed |= assign(utilities[0], ch_browser_key_binding(options, 0x003b)
+                                        ? ui_footer_item_t{} : ui_footer_item_t{"F1", "Help"});
+        changed |= assign(utilities[1], ch_browser_key_binding(options, 0x003d)
+                                        ? ui_footer_item_t{} : ui_footer_item_t{"F3", "View"});
+        changed |= assign(utilities[2], ch_browser_key_binding(options, 0x003e)
+                                        ? ui_footer_item_t{} : ui_footer_item_t{"F4", "Edit"});
         const bool f8 = !ch_browser_key_binding(options, 0x0042);
         const bool del = !ch_browser_key_binding(options, 0x0053) ||
                          !ch_browser_key_binding(options, 0xe053);
-        changed |= assign(items_[4], {f8 ? "F8" : del ? "Del" : nullptr,
-                                      f8 || del ? "Del " : nullptr});
-        for (size_t i = 5; i < count_; ++i) {
-            const auto &key = options->hotkeys[i - 5];
-            changed |= assign(items_[i], !key.enabled || key.enabled(context, &selection)
-                                        ? key.hint : ui_footer_item_t{});
-        }
+        changed |= assign(utilities[3], {f8 ? "F8" : del ? "Del" : nullptr,
+                                        f8 || del ? "Del" : nullptr});
 #ifndef HID
         const bool f10 = !ch_browser_key_binding(options, 0x0044);
         const bool a = !ch_browser_pad_binding(options, DPAD_A);

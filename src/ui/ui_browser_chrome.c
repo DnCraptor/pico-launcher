@@ -54,9 +54,17 @@ void ui_browser_footer_reset(void) {
     multiple_pages = false;
 }
 
+/* Labels supplied by older callers may include trailing separator spaces.
+ * Normalize them here so layout and drawing use the same cell count. */
+static size_t text_width(const char *text) {
+    size_t n = text ? strlen(text) : 0u;
+    while (n && text[n - 1] == ' ') --n;
+    return n;
+}
+
 static size_t item_width(const ui_footer_item_t *item) {
-    return (item->key ? strlen(item->key) : 0u) +
-           (item->label ? strlen(item->label) : 0u);
+    const size_t key = text_width(item->key), label = text_width(item->label);
+    return key + label + (key && label ? 1u : 0u);
 }
 
 static const ui_footer_item_t *item_at(size_t index,
@@ -73,18 +81,17 @@ static const ui_footer_item_t *item_at(size_t index,
 static uint32_t draw_part(const char *s, uint32_t x, uint32_t limit, uint8_t bg) {
     if (!s || x >= limit) return x;
     char part[161];
-    uint32_t len = 0;
-    while (len < limit - x && s[len]) {
-        part[len] = s[len];
-        ++len;
-    }
+    size_t len = text_width(s);
+    if (len > limit - x) len = limit - x;
+    memcpy(part, s, len);
     part[len] = '\0';
     if (len) ui_video_draw_text(part, x, ui_video_rows() - 1u, 0, bg);
-    return x + len;
+    return x + (uint32_t)len;
 }
 
 static uint32_t draw_item(const ui_footer_item_t *item, uint32_t x, uint32_t limit) {
     x = draw_part(item->key, x, limit, 7);
+    if (x < limit && text_width(item->key) && text_width(item->label)) ++x;
     return draw_part(item->label, x, limit, 3);
 }
 
@@ -97,8 +104,10 @@ void ui_browser_draw_footer(const ui_footer_item_t *left, size_t left_count,
     size_t width = 0, right_width = 0;
     for (size_t i = 0; i < total; ++i) {
         const size_t w = item_width(item_at(i, left, left_count, right, right_count));
-        width += w;
-        if (i >= left_count + extra_count) right_width += w;
+        if (!w) continue;
+        width += w + (width ? 1u : 0u);
+        if (i >= left_count + extra_count)
+            right_width += w + (right_width ? 1u : 0u);
     }
     ui_fill_row(ui_video_rows() - 1u, 0, 3);
     multiple_pages = width > cols;
@@ -106,11 +115,18 @@ void ui_browser_draw_footer(const ui_footer_item_t *left, size_t left_count,
         first_item = next_item = 0;
         uint32_t x = 0;
         const uint32_t right_x = cols - (uint32_t)right_width;
-        for (size_t i = 0; i < left_count + extra_count; ++i)
-            x = draw_item(item_at(i, left, left_count, right, right_count), x, right_x);
+        for (size_t i = 0; i < left_count + extra_count; ++i) {
+            const ui_footer_item_t *item = item_at(i, left, left_count, right, right_count);
+            if (!item_width(item)) continue;
+            if (x) ++x;
+            x = draw_item(item, x, right_x);
+        }
         x = right_x;
-        for (size_t i = 0; i < right_count; ++i)
+        for (size_t i = 0; i < right_count; ++i) {
+            if (!item_width(right + i)) continue;
+            if (x != right_x) ++x;
             x = draw_item(right + i, x, cols);
+        }
         return;
     }
     /* Keep a visible, fixed navigation hint even on narrow TV modes. */
@@ -122,7 +138,8 @@ void ui_browser_draw_footer(const ui_footer_item_t *left, size_t left_count,
         const ui_footer_item_t *item = item_at(i, left, left_count, right, right_count);
         const size_t w = item_width(item);
         if (!w) continue;
-        if (x && w > limit - x) break;
+        if (x && w + 1u > limit - x) break;
+        if (x) ++x;
         x = draw_item(item, x, limit);
         if (x >= limit) { ++i; break; }
     }

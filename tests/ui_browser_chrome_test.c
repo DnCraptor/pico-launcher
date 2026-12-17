@@ -80,7 +80,7 @@ int main(void) {
         ui_browser_set_footer_items(NULL, 0);
         ui_browser_draw_footer(NULL, 0, right, 1);
         assert(!ui_browser_footer_next());
-        assert(!strcmp(bottom + cols - 8, "F10/AUSB"));
+        assert(!strcmp(bottom + cols - 9, "F10/A USB"));
         assert(!strstr(bottom, "Rec"));
     }
     cols = 16;
