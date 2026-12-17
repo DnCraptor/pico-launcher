@@ -14,6 +14,7 @@
 #define CH_LAUNCHER_ABI_VERSION 1u
 #define CH_LAUNCHER_CAP_MENU 1u
 #define CH_LAUNCHER_CAP_BUNDLED_HIGH 2u
+#define CH_LAUNCHER_CAP_OWNER_HANDOFF 4u
 
 typedef struct ch_launcher_abi_v1 {
     uint32_t magic0;

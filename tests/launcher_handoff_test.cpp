@@ -41,6 +41,14 @@ int main() {
         assert(ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 0, ch_handoff_check(cmd, 0)) == cmd);
         assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 1, ch_handoff_check(cmd, 1)));
     }
+    for (uint32_t cmd : {CH_HANDOFF_OWNER_READY, CH_HANDOFF_OWNER_MENU_READY}) {
+        assert(ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 0x10001001u,
+                                 ch_handoff_check(cmd, 0x10001001u)) == cmd);
+        assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 0x10001000u,
+                                  ch_handoff_check(cmd, 0x10001000u)));
+        assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 0x10fc0201u,
+                                  ch_handoff_check(cmd, 0x10fc0201u)));
+    }
     assert(!ch_handoff_decode(0, CH_HANDOFF_FLASH, hash, ch_handoff_check(CH_HANDOFF_FLASH, hash)));
     assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, CH_HANDOFF_FLASH, hash ^ 1, ch_handoff_check(CH_HANDOFF_FLASH, hash)));
     assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, 99, 0, ch_handoff_check(99, 0)));

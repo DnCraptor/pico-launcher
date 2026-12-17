@@ -312,3 +312,36 @@ function(ch_launcher_embed_resident app resident)
         VERBATIM)
     set_property(TARGET ${app} PROPERTY CH_LAUNCHER_BUNDLED TRUE)
 endfunction()
+
+# A low app with its own CRT and menu advertises the existing ABI v1 page.
+# Reserve the entire final page of its first sector, after SDK boot metadata
+# and before reset/code. Keep the parent's selected flash/ram layout intact.
+function(ch_launcher_add_application_abi app)
+    cmake_parse_arguments(PARSE_ARGV 1 CH "" "LINKER_SCRIPT" "")
+    if (CH_UNPARSED_ARGUMENTS OR CH_KEYWORDS_MISSING_VALUES OR NOT TARGET "${app}")
+        message(FATAL_ERROR "Invalid application ABI arguments")
+    endif()
+    if (NOT CH_LINKER_SCRIPT)
+        set(CH_LINKER_SCRIPT "${PICO_LINKER_SCRIPT_PATH}/memmap_default.ld")
+    endif()
+    get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/ch_launcher/${app}/abi")
+    file(MAKE_DIRECTORY "${out}")
+    file(READ "${CH_LINKER_SCRIPT}" script)
+    set(anchor "        KEEP (*(.reset))")
+    string(FIND "${script}" "${anchor}" position)
+    if (position LESS 0)
+        message(FATAL_ERROR "Application linker script has no SDK reset anchor")
+    endif()
+    string(REPLACE "${anchor}" "        . = ORIGIN(FLASH) + 0xf00;
+        __ch_app_abi_start = .;
+        KEEP(*(.ch_app_abi))
+        __ch_app_abi_end = .;
+        ASSERT(__ch_app_abi_end - __ch_app_abi_start == 32, \"invalid application ABI\");
+        . = ORIGIN(FLASH) + 0x1000;
+${anchor}" script "${script}")
+    file(WRITE "${out}/memmap.ld" "${script}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CH_LINKER_SCRIPT}")
+    pico_set_linker_script(${app} "${out}/memmap.ld")
+    target_sources(${app} PRIVATE "${root}/src/launcher_app_abi.S")
+endfunction()

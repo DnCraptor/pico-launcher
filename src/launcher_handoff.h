@@ -9,6 +9,8 @@
 #define CH_HANDOFF_FLASH 1u
 #define CH_HANDOFF_ENTER_MENU 2u
 #define CH_HANDOFF_MENU_READY 3u
+#define CH_HANDOFF_OWNER_READY 4u
+#define CH_HANDOFF_OWNER_MENU_READY 5u
 #define CH_HANDOFF_PATH_MAX 255u
 #define CH_HANDOFF_REQUEST_FILE "/.ch-launcher-request"
 
@@ -23,6 +25,9 @@ static inline uint32_t ch_handoff_decode(uint32_t signature, uint32_t command,
     if (command == CH_HANDOFF_FLASH)
         return command;
     if ((command == CH_HANDOFF_ENTER_MENU || command == CH_HANDOFF_MENU_READY) && !argument)
+        return command;
+    if ((command == CH_HANDOFF_OWNER_READY || command == CH_HANDOFF_OWNER_MENU_READY) &&
+        (argument & 1u) && argument >= 0x10000001u && argument < 0x10fbf000u)
         return command;
     return 0;
 }

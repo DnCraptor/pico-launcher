@@ -264,7 +264,7 @@ def main():
             ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DPICO_PC=ON', '-DHID=ON']),
             ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DSOFTTV=ON']),
             ('m2p2-uf2-launcher-TV-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DTV=ON']),
-            ('m1p1-uf2-launcher-HDMI', []),  # Actual standalone defaults in current CMake.
+            ('m2p1-uf2-launcher-HDMI', []),  # Actual standalone defaults in current CMake.
             ('m1p1-uf2-launcher-VGA', ['-DPICO_PLATFORM=rp2040', '-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
             ('PCp1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040', '-DPICO_PC=ON', '-DHID=ON']),
         ]):

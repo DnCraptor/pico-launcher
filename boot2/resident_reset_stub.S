@@ -142,6 +142,49 @@ ch_resident_installable:
     movs r1, #0
     str r1, [r0]
 #if CH_EXPERIMENTAL_PRE_CRT_MENU
+    /* Publish an owner token only for an opted-in normal application.
+     * The token is tied to the original reset vector, not a flash magic. */
+    ldr r7, =0x10fbff00
+    ldr r5, [r7]
+    ldr r1, =0x414c4843
+    cmp r5, r1
+    bne .Llegacy_ready
+    ldr r5, [r7, #4]
+    ldr r1, =0x31494241
+    cmp r5, r1
+    bne .Llegacy_ready
+    ldr r5, [r7, #8]
+    cmp r5, #1
+    bne .Llegacy_ready
+    ldr r5, [r7, #12]
+    cmp r5, #32
+    bne .Llegacy_ready
+    ldr r5, [r7, #16]
+    tst r5, #4
+    beq .Llegacy_ready
+    movs r1, #0
+    cmp r6, #0
+    beq .Lowner_normal
+    str r1, [r0, #4]
+    movs r5, #5
+    b .Lowner_publish
+.Lowner_normal:
+    movs r5, #4
+.Lowner_publish:
+    ldr r7, =(WATCHDOG_BASE + WATCHDOG_SCRATCH0_OFFSET)
+    str r1, [r7]
+    str r5, [r7, #4]
+    str r2, [r7, #8]
+    ldr r1, =0x324c4843
+    eors r1, r5
+    eors r1, r2
+    mvns r1, r1
+    str r1, [r7, #12]
+    ldr r1, =0x324c4843
+    str r1, [r7]
+    b .Lenter_app
+.Llegacy_ready:
+    movs r1, #0
     cmp r6, #0
     beq .Lenter_app
     str r1, [r0, #4]            /* clear forced UI on valid ENTER_MENU */

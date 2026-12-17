@@ -1228,8 +1228,14 @@ static void before_main(void) {
         const uint32_t marker = ((const uint32_t*)ZERO_BLOCK_ADDRESS)[1023];
         if (marker != 0x3836d91a && marker != 0x3836d91b)
             return; // no valid archived application; stay in the launcher
-        if (menu) {
-            *ui_magic = 0;
+        ch_launcher_abi_v1 abi;
+        memcpy(&abi, (const void*)(ZERO_BLOCK_ADDRESS + CH_LAUNCHER_ABI_OFFSET), sizeof(abi));
+        if (menu) *ui_magic = 0;
+        if (marker == 0x3836d91a && !watchdog_hw->scratch[0] && uf2_policy::valid_abi(abi) &&
+            (abi.capabilities & CH_LAUNCHER_CAP_OWNER_HANDOFF)) {
+            const uint32_t app_reset = *(const uint32_t *)(ZERO_BLOCK_ADDRESS + app_vector_offset + 4);
+            ch_handoff_set(menu ? CH_HANDOFF_OWNER_MENU_READY : CH_HANDOFF_OWNER_READY, app_reset);
+        } else if (menu) {
             ch_handoff_set(CH_HANDOFF_MENU_READY, 0);
         }
         if (marker == 0x3836d91b) {  // magic 5
