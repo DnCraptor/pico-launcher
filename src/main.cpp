@@ -1145,6 +1145,11 @@ static bool read_flash_request(char path[256], uint32_t expected_hash) {
 }
 
 int main() {
+#if PICO_RP2040
+    // HDMI needs 252 MHz; raise the core voltage before changing clk_sys.
+    vreg_set_voltage(VREG_VOLTAGE_1_30);
+    sleep_ms(10);
+#endif
     set_sys_clock_khz(252 * KHZ, 0);
 
     // Core1 has not been started yet. Probe the same service used by UF2.
