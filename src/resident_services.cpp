@@ -3,6 +3,9 @@
 #include <hardware/clocks.h>
 #include <hardware/flash.h>
 #include "nespad.h"
+#ifdef HID
+#include "usb_gamepad.h"
+#endif
 #include "ff.h"
 #include "sdcard.h"
 #include "uf2_policy.h"
@@ -45,8 +48,15 @@ void ch_services_keyboard_poll(void) {
 #endif
 }
 
+/* NES/SNES pad, and with HID the USB pads (usb_gamepad.cpp) as one more
+   SNES pad on port 1 */
 void ch_services_gamepad_poll(void) {
-    if (gamepad_ready && get_core_num() == gamepad_core) nespad_read();
+    if (get_core_num() != gamepad_core) return;
+    if (gamepad_ready) nespad_read();
+#ifdef HID
+    if (!gamepad_ready) nespad_state = 0;
+    nespad_state |= ch_usb_gamepad_state();
+#endif
 }
 
 void ch_services_gamepad_use_core1(void) {

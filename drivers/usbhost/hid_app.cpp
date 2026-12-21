@@ -27,6 +27,7 @@
 #include "tusb.h"
 #include "hid.h"
 #include "resident_keyboard.h"
+#include "usb_gamepad.h"
 #include <cstring>
 
 //--------------------------------------------------------------------+
@@ -100,6 +101,9 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t instance, uint8_t const* desc_re
     auto &info = hid_info[slot];
     info.report_count = tuh_hid_parse_report_descriptor(info.report_info, MAX_REPORT, desc_report, desc_len);
   }
+  // gamepads: the device ids and the layout of the descriptor (usb_gamepad.cpp)
+  if (slot >= 0)
+    ch_usb_gamepad_mount((unsigned)slot, dev_addr, instance, itf_protocol, desc_report, desc_len);
 
   // request to receive report
   // tuh_hid_report_received_cb() will be invoked when report is available
@@ -116,6 +120,7 @@ void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t instance)
   const int slot = find_slot(dev_addr, instance, false);
   if (slot >= 0) {
     ch_keyboard_usb_report((unsigned)slot, nullptr);
+    ch_usb_gamepad_umount((unsigned)slot);
     hid_info[slot] = {};
   }
 }
@@ -139,6 +144,21 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
   f_write(&f, tmp, strlen(tmp), &bw); 
   f_close(&f);
 */
+  // A zero-length report is legal idle traffic of some receivers
+  if (!report || !len) {
+    tuh_hid_receive_report(dev_addr, instance);
+    return;
+  }
+  // 0810:0001 announces boot keyboard/mouse but sends joystick reports
+  {
+    const int slot = find_slot(dev_addr, instance, false);
+    if (slot >= 0 && ch_usb_gamepad_boot_impostor((unsigned)slot)) {
+      ch_usb_gamepad_vendor_report((unsigned)slot, report, len);
+      tuh_hid_receive_report(dev_addr, instance);
+      return;
+    }
+  }
+
   switch (itf_protocol)
   {
     case HID_ITF_PROTOCOL_KEYBOARD:
@@ -235,6 +255,10 @@ static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t c
 {
   const int slot = find_slot(dev_addr, instance, false);
   if (slot < 0 || !report || !len) return;
+  // known pads whose descriptor cannot be used (DS4, DS5, F710 D mode, clones)
+  if (ch_usb_gamepad_vendor_report((unsigned)slot, report, len)) return;
+  uint8_t const * const full_report = report;
+  uint16_t const full_len = len;
   uint8_t const rpt_count = hid_info[slot].report_count;
   tuh_hid_report_info_t* rpt_info_arr = hid_info[slot].report_info;
   tuh_hid_report_info_t* rpt_info = NULL;
@@ -264,6 +288,8 @@ static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t c
 
   if (!rpt_info)
   {
+    // TinyUSB's parser gave up on this descriptor: a pad decoded by its own
+    ch_usb_gamepad_layout_report((unsigned)slot, full_report, full_len);
     TU_LOG2("Couldn't find the report info for this report !\r\n");
     return;
   }
@@ -290,6 +316,12 @@ static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t c
         // Assume mouse follow boot report layout
         if (report && len >= sizeof(hid_mouse_report_t))
           process_mouse_report( (hid_mouse_report_t const*) report );
+      break;
+
+      case HID_USAGE_DESKTOP_GAMEPAD:
+      case HID_USAGE_DESKTOP_JOYSTICK:
+        ch_usb_gamepad_generic_report((unsigned)slot, full_report, full_len,
+                                      full_report != report);
       break;
 
       default: break;

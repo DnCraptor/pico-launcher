@@ -9,6 +9,33 @@ Additionally, you can:
 - Hold F12 or START button while booting to enter firmware update mode.
 - Use F10 or the A button in the launcher to enter SD card-reader mode.
 
+# USB gamepads
+
+HID builds (`HID ON`) read USB gamepads as well as USB keyboards, in the
+launcher and in every emulator that links Common:
+
+- XInput: Xbox 360 (wired, wireless receiver), Xbox One, Xbox OG and
+  compatible pads;
+- Sony DualShock 4 and DualSense, Logitech F710 in D mode, the clone pads
+  2563:0575, FEED:2320 and 0810:0001, DragonRise / SNES-style pads;
+- any other HID joystick or gamepad, decoded by its report descriptor
+  (X/Y, hat switch, buttons).
+
+Every pad is an SNES pad on port 1: `ch_services_gamepad_poll()` ORs it into
+`nespad_state`, so an application needs no change. The buttons go by their
+position: south (Xbox A, Cross, SNES B) is `DPAD_A`, west (Xbox X, Square,
+SNES Y) `DPAD_B`, east (Xbox B, Circle, SNES A) `DPAD_Y`, north (Xbox Y,
+Triangle, SNES X) `DPAD_X`; LB / RB are `DPAD_LT` / `DPAD_RT`, Start / Back
+(Options / Share) `DPAD_START` / `DPAD_SELECT`; the D-pad, hat and left stick
+are the directions. The decoders come from pico-speccy
+(`drivers/usbhost/usb_gamepad.cpp`, `HidPadLayout.h`, `xinput_host.c`).
+
+Host test of the descriptor parser:
+
+```sh
+g++ -O2 -Wall -Wextra -Idrivers/usbhost -o /tmp/hpl tests/hid_pad_layout_test.cpp && /tmp/hpl
+```
+
 # Compiling
 To compile it yourself:
 
