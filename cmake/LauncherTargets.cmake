@@ -207,6 +207,11 @@ function(ch_launcher_add_resident target)
             -Wno-error=stringop-truncation -Wno-error=restrict -w)
     endif()
     target_link_options(${target} PRIVATE -Xlinker --print-memory-usage)
+    # The built-in LED shows the SD card and flash erase/program work
+    # (src/resident_activity_led.c); Common leaves it to the emulator.
+    target_link_options(${target} PRIVATE
+        -Wl,--wrap=disk_initialize -Wl,--wrap=disk_read -Wl,--wrap=disk_write -Wl,--wrap=disk_ioctl
+        -Wl,--wrap=flash_range_erase -Wl,--wrap=flash_range_program)
     file(MAKE_DIRECTORY "${out}")
     configure_file("${root}/memmap.ld.in" "${out}/memmap.ld" @ONLY)
     pico_set_linker_script(${target} "${out}/memmap.ld")

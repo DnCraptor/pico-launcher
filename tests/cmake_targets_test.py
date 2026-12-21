@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = '''boot2/resident_reset_stub.S boot2/resident_high_vectors.S boot2/resident_high_vectors.c
- src/main.cpp src/fallback_video.cpp src/resident_services.cpp src/resident_api.cpp src/resident_psram_probe.c
+ src/main.cpp src/fallback_video.cpp src/resident_activity_led.c src/resident_services.cpp src/resident_api.cpp src/resident_psram_probe.c
  src/ui/ui_video.c src/ui/ui_input.c src/tools/file_editor.c src/tools/file_viewer.c
  drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
  drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio

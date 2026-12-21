@@ -322,18 +322,12 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
                 }
             }
         }
-        #ifdef PICO_DEFAULT_LED_PIN
-        gpio_put(PICO_DEFAULT_LED_PIN, (flash_target_offset >> 13) & 1);
-        #endif
     }
     // A failed second pass must not advertise a bootable, partially written app.
     if (failed && !first)
         flash_range_erase(archive_offset, FLASH_SECTOR_SIZE);
     restore_interrupts(ints);
     multicore_lockout_end_blocking();
-    #ifdef PICO_DEFAULT_LED_PIN
-    gpio_put(PICO_DEFAULT_LED_PIN, false);
-    #endif
     f_close(&file);
     if (failed)
         return true;
@@ -665,10 +659,6 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
     // bound, valid text surface. Resident uses its initialized fallback.
     if (ui_video_cols() < 16u || ui_video_rows() < 8u)
         return CH_BROWSER_ERROR;
-    #ifdef PICO_DEFAULT_LED_PIN
-    gpio_init(PICO_DEFAULT_LED_PIN);
-    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    #endif
     bool debounce = !resumed && (!options ||
         (!(nespad_state & DPAD_START) && !ui_input_key_down(0x001c) &&
          !ui_input_key_down(0xe01c)));
@@ -1322,7 +1312,11 @@ static bool read_flash_request(char path[256], uint32_t expected_hash) {
     return true;
 }
 
+extern "C" void ch_resident_activity_led_init(void);
+
 int main() {
+    // The LED: SD card and flash erase/program only (resident_activity_led.c)
+    ch_resident_activity_led_init();
 #if PICO_RP2040
     // HDMI needs 252 MHz; raise the core voltage before changing clk_sys.
     vreg_set_voltage(VREG_VOLTAGE_1_30);
