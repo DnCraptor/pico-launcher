@@ -3,6 +3,12 @@
 #include <hardware/clocks.h>
 #include <hardware/flash.h>
 #include "nespad.h"
+/* The murmulator I2C joysticks share the NES pad connector: SDA on CLK,
+   SCL on LATCH, where those pins are an I2C pair (not on PICO_PC). */
+#if !defined(CH_NO_I2C_JOY) && (NES_GPIO_CLK % 2 == 0) && (NES_GPIO_LAT == NES_GPIO_CLK + 1)
+#define CH_I2C_JOY 1
+#include "i2c_joy.h"
+#endif
 #ifdef HID
 #include "usb_gamepad.h"
 #endif
@@ -24,6 +30,10 @@ static FATFS volume;
 static bool mounted;
 static bool input_initialized;
 static bool gamepad_ready;
+#ifdef CH_I2C_JOY
+static bool i2c_joy_ready;
+#endif
+static uint32_t pad1_state, pad2_state; /* without the USB pads */
 static uint8_t gamepad_core;
 #ifdef HID
 static uint8_t keyboard_core;
@@ -37,6 +47,10 @@ void ch_services_input_init(void) {
 #else
     keyboard_init();
 #endif
+#ifdef CH_I2C_JOY
+    i2c_joy_ready = ch_i2c_joy_begin(NES_GPIO_CLK, NES_GPIO_LAT);
+    if (!i2c_joy_ready)
+#endif
     gamepad_ready = nespad_begin(clock_get_hz(clk_sys) / 1000,
                                  NES_GPIO_CLK, NES_GPIO_DATA, NES_GPIO_LAT);
     input_initialized = true;
@@ -48,13 +62,27 @@ void ch_services_keyboard_poll(void) {
 #endif
 }
 
-/* NES/SNES pad, and with HID the USB pads (usb_gamepad.cpp) as one more
-   SNES pad on port 1 */
+/* NES/SNES pads or an I2C joystick, and with HID the USB pads
+   (usb_gamepad.cpp) as one more SNES pad on port 1 */
 void ch_services_gamepad_poll(void) {
     if (get_core_num() != gamepad_core) return;
-    if (gamepad_ready) nespad_read();
+    if (gamepad_ready) {
+        /* nespad_read() keeps the state while the PIO is still shifting:
+           give it back the state without the USB pads. */
+        nespad_state = pad1_state;
+        nespad_state2 = pad2_state;
+        nespad_read();
+        pad1_state = nespad_state;
+        pad2_state = nespad_state2;
+    }
+#ifdef CH_I2C_JOY
+    else if (i2c_joy_ready) {
+        ch_i2c_joy_read(&pad1_state, &pad2_state);
+    }
+#endif
+    nespad_state = pad1_state;
+    nespad_state2 = pad2_state;
 #ifdef HID
-    if (!gamepad_ready) nespad_state = 0;
     nespad_state |= ch_usb_gamepad_state();
 #endif
 }
@@ -74,6 +102,9 @@ void ch_services_input_use_core1(void) {
 
 void ch_services_reclock(void) {
     if (gamepad_ready) nespad_reclock(clock_get_hz(clk_sys) / 1000);
+#ifdef CH_I2C_JOY
+    if (i2c_joy_ready) ch_i2c_joy_reclock();
+#endif
 #ifdef HID
     if (input_initialized) keyboard_reclock();
 #endif

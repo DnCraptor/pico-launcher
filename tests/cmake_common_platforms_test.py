@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT = r'''
 cmake_minimum_required(VERSION 3.22)
 project(common_platforms C CXX ASM)
-foreach(lib pico_runtime pico_stdlib hardware_pio hardware_clocks hardware_spi
+foreach(lib pico_runtime pico_stdlib hardware_pio hardware_i2c hardware_clocks hardware_spi
             pico_multicore hardware_flash tinyusb_board tinyusb_host tinyusb_device)
     add_library(${lib} INTERFACE)
 endforeach()
@@ -51,7 +51,7 @@ if(src MATCHES "/fallback_video.cpp|/resident_api.cpp|/boot2/|/drivers/(graphics
 endif()
 foreach(required /src/main.cpp /src/resident_services.cpp /src/ui/ui_video.c
                  /src/tools/file_editor.c /src/tools/file_viewer.c /fatfs/ff.c
-                 /sdcard/sdcard.c /nespad/nespad.cpp)
+                 /sdcard/sdcard.c /nespad/nespad.cpp /i2cjoy/i2c_joy.c)
     if(NOT src MATCHES "${required}")
         message(FATAL_ERROR "Common is missing ${required}")
     endif()
@@ -76,7 +76,7 @@ SOURCES = '''src/main.cpp src/resident_services.cpp src/ui/ui_video.c
  src/tools/file_editor.c src/tools/file_viewer.c
  drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
  drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio
- drivers/nespad/nespad.cpp drivers/ps2kbd/ps2.cpp drivers/ps2kbd/ps2kbd_mrmltr.cpp
+ drivers/nespad/nespad.cpp drivers/i2cjoy/i2c_joy.c drivers/ps2kbd/ps2.cpp drivers/ps2kbd/ps2kbd_mrmltr.cpp
  drivers/ps2kbd/ps2kbd_mrmltr.pio drivers/ps2kbd/ps2kbd_mrmltr2.pio
  drivers/ps2/ps2.c drivers/usbhost/hid_app.cpp drivers/usb/usb.c'''.split()
 

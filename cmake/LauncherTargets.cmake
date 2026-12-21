@@ -16,10 +16,10 @@ function(ch_launcher_target_io target scope root hid out)
         "${d}/fatfs/ff.c" "${d}/fatfs/f_util.c"
         "${d}/fatfs/ffsystem.c" "${d}/fatfs/ffunicode.c"
         "${d}/sdcard/sdcard.c" "${d}/sdcard/pio_spi.c"
-        "${d}/nespad/nespad.cpp" ${usb_sources})
+        "${d}/nespad/nespad.cpp" "${d}/i2cjoy/i2c_joy.c" ${usb_sources})
     target_include_directories(${target} ${scope} "${root}/src"
-        "${d}/fatfs" "${d}/sdcard" "${d}/nespad")
-    target_link_libraries(${target} ${scope} pico_runtime pico_stdlib hardware_pio
+        "${d}/fatfs" "${d}/sdcard" "${d}/nespad" "${d}/i2cjoy")
+    target_link_libraries(${target} ${scope} pico_runtime pico_stdlib hardware_pio hardware_i2c
         hardware_clocks hardware_spi pico_multicore hardware_flash tinyusb_board)
     pico_generate_pio_header(${target} "${d}/sdcard/spi.pio" OUTPUT_DIR "${out}/pio")
     if (hid)

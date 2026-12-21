@@ -15,7 +15,7 @@ SOURCES = '''boot2/resident_reset_stub.S boot2/resident_high_vectors.S boot2/res
  src/ui/ui_video.c src/ui/ui_input.c src/tools/file_editor.c src/tools/file_viewer.c
  drivers/fatfs/ff.c drivers/fatfs/f_util.c drivers/fatfs/ffsystem.c drivers/fatfs/ffunicode.c
  drivers/sdcard/sdcard.c drivers/sdcard/pio_spi.c drivers/sdcard/spi.pio
- drivers/nespad/nespad.cpp drivers/graphics/graphics.c
+ drivers/nespad/nespad.cpp drivers/i2cjoy/i2c_joy.c drivers/graphics/graphics.c
  drivers/ps2kbd/ps2.cpp drivers/ps2kbd/ps2kbd_mrmltr.cpp
  drivers/ps2kbd/ps2kbd_mrmltr.pio drivers/ps2kbd/ps2kbd_mrmltr2.pio
  drivers/ps2/ps2.c drivers/usbhost/hid_app.cpp drivers/usb/usb.c
@@ -26,7 +26,7 @@ function(pico_sdk_init)
     if(TARGET pico_stdlib)
         message(FATAL_ERROR "SDK initialized twice")
     endif()
-    foreach(lib pico_runtime pico_stdlib hardware_pio hardware_clocks hardware_spi
+    foreach(lib pico_runtime pico_stdlib hardware_pio hardware_i2c hardware_clocks hardware_spi
                 hardware_dma pico_multicore hardware_flash tinyusb_board tinyusb_host tinyusb_device)
         add_library(${lib} INTERFACE)
     endforeach()

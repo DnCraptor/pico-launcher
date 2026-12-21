@@ -14,7 +14,14 @@ static uint8_t density = 0x16;
 uint32_t get_core_num() { return core; }
 uint32_t clock_get_hz(int) { return 252000000; }
 bool nespad_begin(uint32_t khz, uint8_t, uint8_t, uint8_t) { assert(khz == 252000); ++pad_init; return true; }
-void nespad_read() { ++pad_poll; }
+uint32_t nespad_state, nespad_state2;
+static uint32_t pio_pad = 0x41, usb_pad;
+static unsigned i2c_probe;
+void nespad_read() { ++pad_poll; nespad_state = pio_pad; }
+extern "C" bool ch_i2c_joy_begin(unsigned sda, unsigned scl) { assert(sda == 20 && scl == 21); ++i2c_probe; return false; }
+extern "C" void ch_i2c_joy_read(uint32_t *, uint32_t *) { assert(false); }
+extern "C" void ch_i2c_joy_reclock(void) { assert(false); }
+uint32_t ch_usb_gamepad_state(void) { return usb_pad; }
 void nespad_reclock(uint32_t khz) { assert(khz == 252000); ++pad_reclock; }
 extern "C" void keyboard_init() { ++kb_init; }
 extern "C" void keyboard_task() { ++kb_poll; }
@@ -75,7 +82,13 @@ int main(int argc, char **) {
 #else
     assert(kb_poll == 0);
 #endif
-    ch_services_gamepad_poll(); assert(pad_poll == 1);
+    assert(i2c_probe == 1);
+    ch_services_gamepad_poll(); assert(pad_poll == 1 && nespad_state == 0x41);
+#ifdef HID
+    usb_pad = 0x4000; ch_services_gamepad_poll(); assert(nespad_state == 0x4041);
+    usb_pad = 0; ch_services_gamepad_poll(); assert(nespad_state == 0x41);
+    pad_poll -= 2;
+#endif
     ch_services_gamepad_use_core1(); ch_services_gamepad_poll(); assert(pad_poll == 1);
     core = 1; ch_services_gamepad_poll(); assert(pad_poll == 2);
     handleScancode(0x50); assert(ch_services::input == 0x50);

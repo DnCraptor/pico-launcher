@@ -36,6 +36,38 @@ Host test of the descriptor parser:
 g++ -O2 -Wall -Wextra -Idrivers/usbhost -o /tmp/hpl tests/hid_pad_layout_test.cpp && /tmp/hpl
 ```
 
+# Murmulator I2C joysticks
+
+The joysticks of the murmulator "joysticks" library plug into the NES pad
+connector: SDA on the NES CLK pin, SCL on the NES LATCH pin. Common probes the
+bus once at start (`ch_services_input_init()`); when nothing answers, the pins
+go to the GPIO NES pad as before. Supported, by I2C address:
+
+| Address | Device                                            |
+|---------|---------------------------------------------------|
+| 0x52    | Wii Nunchuk / Classic Controller and clones       |
+| 0x20    | PCF8575, 16 buttons (P0 is the Dendy byte)        |
+| 0x21    | PCF8575, two NES / SNES pads                      |
+| 0x22    | PCF8575, two SEGA pads (3 or 6 buttons)           |
+| 0x23    | MCP23017, 16 buttons                              |
+| 0x24    | MCP23017, two NES / SNES pads                     |
+| 0x25    | MCP23017, two SEGA pads (3 or 6 buttons)          |
+| 0x26    | PCF8574, 8 buttons (the Dendy byte)               |
+
+The pads are `nespad_state` / `nespad_state2`, by position like a (S)NES pad:
+the button boards keep the library's bit order (P0 bit 7 = A, then B, Select,
+Start, Up, Down, Left, Right; P1 bits 7..4 = SNES A, X, L, R). SEGA: B is
+`DPAD_A`, A `DPAD_B`, C Select; X / Y / Z / Mode are `DPAD_X` / `DPAD_Y` /
+`DPAD_RT` / `DPAD_LT`. Wii Classic: b `DPAD_A`, y `DPAD_B`, a `DPAD_Y`,
+x `DPAD_X`, L/ZL and R/ZR the shoulders, +/- Start/Select, the left stick the
+directions too. Only on profiles whose NES CLK/LATCH pins are an I2C pair
+(m1, m2, z0; not PICO_PC); `-DCH_NO_I2C_JOY` leaves it out. The joystick has to
+be connected before power-on. Host test of the decoders:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror tests/i2c_joy_decode_test.c -o /tmp/i2cjoy && /tmp/i2cjoy
+```
+
 # Compiling
 To compile it yourself:
 
