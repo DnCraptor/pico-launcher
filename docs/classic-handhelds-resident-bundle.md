@@ -25,8 +25,23 @@ passes the emulator's resolved hardware profile and video/HID options to both
 builders. The parent must remove its duplicate IO implementations as described
 in the Common contract. `ch_launcher_embed_resident()` runs in the directory
 where the parent executable was created, with ASM enabled, for single-config
-builds. The current resident builder is RP2350-only. Python 3 is used at build
-time. No separate command to compile the resident is needed.
+builds. The resident builder covers RP2350 ARM secure (P2 profiles) and RP2040
+(P1 profiles m1p1, m2p1, PCp1). Python 3 is used at build time. No separate
+command to compile the resident is needed.
+
+### RP2040 (P1)
+
+The bundle's boot template is the resident's initial MSP, `ch_p1_reset`
+(0x10FC0201) and its complete 256-byte BOOT2, which vectors to 0x10FC0100 /
+0x10FC0201. A direct boot is positively identified without a ROM boot record:
+sector zero holds the application's own SDK BOOT2 (CRC valid, vectoring to
+0x10000100 and to no other XIP address), its vector table at 0x10000100 and its
+ABI page (`ch_direct_boot_matches_p1()`). Activation stages the high image as
+on RP2350, archives the original sector zero with MAGIC 2 at 0x10FBF000 and
+then replaces only the BOOT2 of sector zero; the application's vector table at
+0x100 stays in place. The next watchdog boot takes the ordinary early handoff of
+`resident_p1_reset.S` (mailbox 0x2003FFF8) and the application receives
+`OWNER_READY`. A sector-zero failure goes to the ROM USB boot.
 
 In the application linker script, inside `SECTIONS`, after *all* initialized
 RAM/scratch load images and before the SDK `.flash_end` output section, add:

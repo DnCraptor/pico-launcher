@@ -75,11 +75,22 @@ static inline ch_install_result_t ch_install_activate(const ch_install_request_t
     const uint8_t *bundle = io->read(io->context, r->bundle_start - CH_INSTALL_XIP_BASE,
                                      bundle_size);
     ch_bundle_view_t view;
-    if (!ch_install_direct_vector_valid(low, r->app_reset, r->bundle_start) ||
+    if (!low || !ch_install_direct_vector_valid(low + CH_INSTALL_VECTOR_OFFSET, r->app_reset, r->bundle_start) ||
         !ch_bundle_validate(bundle, bundle_size, &view) ||
-        view.activation != CH_BUNDLE_INSTALLABLE || view.initial_msp != ch_bundle_le32(low) ||
-        !ch_install_vector_boot(r, io, low))
+        view.activation != CH_BUNDLE_INSTALLABLE ||
+        view.initial_msp != ch_bundle_le32(low + CH_INSTALL_VECTOR_OFFSET))
         return CH_INSTALL_INVALID;
+#if CH_INSTALL_P1
+    /* The application's own SDK BOOT2 (vectoring to 0x10000100), a P1
+     * bundle and a resident BOOT2 that differs from it. */
+    if (!ch_bundle_profile_p1(view.profile) || !ch_bundle_boot2_valid(low) ||
+        ch_bundle_boot2_foreign(low) ||
+        !memcmp(low, view.boot_template + 8u, CH_BUNDLE_P1_BOOT2_SIZE))
+        return CH_INSTALL_INVALID;
+#else
+    if (ch_bundle_profile_p1(view.profile) || !ch_install_vector_boot(r, io, low))
+        return CH_INSTALL_INVALID;
+#endif
 
     const uint32_t physical_zero = r->flash_bytes - CH_INSTALL_RESERVED;
     const uint8_t *physical = io->read(io->context, physical_zero, CH_BUNDLE_SECTOR_SIZE);
@@ -105,7 +116,13 @@ static inline ch_install_result_t ch_install_activate(const ch_install_request_t
     // Commit the low hook LAST. Preserve everything including application
     // MSP, IRQ handlers, IMAGE_DEF, ABI page and original final word.
     ch_install_put32(sector + CH_BUNDLE_SECTOR_SIZE - 4u, original_last);
+#if CH_INSTALL_P1
+    // P1: the resident's BOOT2 vectors to ch_p1_reset; the application's
+    // vector table at 0x100 stays as it is (the resident reads it there).
+    memcpy(sector, view.boot_template + 8u, CH_BUNDLE_P1_BOOT2_SIZE);
+#else
     ch_install_put32(sector + 4u, view.reset);
+#endif
     if (!replace(io->context, 0, sector) || memcmp(sector, low, CH_BUNDLE_SECTOR_SIZE))
         return CH_INSTALL_BOOT_ERROR;
     return CH_INSTALL_ACTIVATED;

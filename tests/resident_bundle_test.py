@@ -107,7 +107,7 @@ def main():
             run(clang, '--target=arm-none-eabi', '-mcpu=cortex-m33', '-mthumb', '-c', name+'.S', '-o', name+'.o', cwd=p)
         run(lld, '-T', 'resident.ld', 'resident.o', '-o', 'resident.elf', cwd=p)
         elf = (p/'resident.elf').read_bytes()
-        high, boot = b.extract(elf)
+        high, boot, _ = b.extract(elf)
         for word in (0x11223344, 0x55667788, 0x99aabbcc, 0x01020304):
             assert struct.pack('<I', word) in high
         assert len(high) < 4096 and len(boot) == 12

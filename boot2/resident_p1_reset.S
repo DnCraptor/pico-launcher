@@ -15,6 +15,11 @@
 .type ch_p1_reset, %function
 .thumb_func
 ch_p1_reset:
+#if CH_INSTALLABLE_RESIDENT
+    /* The packer admits only this explicit, independently bootable variant. */
+    .global ch_resident_installable
+ch_resident_installable:
+#endif
     mrs r7, primask
     cpsid i
     ldr r0, =WATCHDOG_BASE

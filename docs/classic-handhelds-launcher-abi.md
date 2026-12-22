@@ -48,7 +48,7 @@ Install the original linked resident image only after standalone boot has
 been positively identified. Never replace the high region while running
 under MOS or Kickstarter. Distinguish execution mode from stale signatures
 in flash. Preserve the existing archived application boot/vector protocol.
-The RP2040 boot2 mechanism and installer are separate follow-up work.
+RP2040: see "RP2040 (P1)" in classic-handhelds-resident-bundle.md.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack a source-built RP2350 resident ELF into a reclaimable low-flash block."""
+"""Pack a source-built RP2350 or RP2040 resident ELF into a reclaimable low-flash block."""
 import argparse
 import struct
 import zlib
@@ -13,7 +13,12 @@ SECTOR = 4096
 MAGIC = 0x49424843  # CHBI
 INSTALLABLE = 1  # header word 14, formerly reserved zero
 HEADER = struct.Struct('<16I')
-PROFILES = {'m1p2': 1, 'm2p2': 2, 'z0p2': 3, 'PCp2': 4}
+PROFILES = {'m1p2': 1, 'm2p2': 2, 'z0p2': 3, 'PCp2': 4, 'm1p1': 5, 'm2p1': 6, 'PCp1': 7}
+P1 = {'m1p1', 'm2p1', 'PCp1'}
+P1_IDS = {PROFILES[p] for p in P1}
+BOOT2 = 256
+P1_RESET = HIGH + 0x201  # ch_p1_reset, fixed by the resident linker script
+P1_VECTORS = HIGH + 0x100
 VIDEOS = {'HDMI': 1, 'VGA': 2, 'TV': 3, 'TV-SOFT': 4, 'TFT-ST7789': 5, 'TFT-ILI9341': 6}
 
 
@@ -89,6 +94,31 @@ class Elf:
         return result
 
 
+def boot2_crc(data):
+    """RP2040 bootrom: CRC-32/MPEG-2 of the first 252 bytes of BOOT2."""
+    crc = 0xffffffff
+    for b in data[:BOOT2 - 4]:
+        crc ^= b << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04c11db7) & 0xffffffff if crc & 0x80000000 else (crc << 1) & 0xffffffff
+    return crc
+
+
+def boot2_words(data):
+    return [struct.unpack_from('<I', data, i)[0] for i in range(0, BOOT2 - 4, 4)]
+
+
+def validate_p1_boot(boot):
+    if len(boot) != 8 + BOOT2:
+        raise ValueError('invalid RP2040 boot template size')
+    boot2 = boot[8:]
+    words = boot2_words(boot2)
+    if (boot2_crc(boot2) != struct.unpack_from('<I', boot2, BOOT2 - 4)[0] or
+            P1_VECTORS not in words or P1_RESET not in words or
+            struct.unpack_from('<I', boot, 4)[0] != P1_RESET):
+        raise ValueError('RP2040 resident BOOT2 must vector to the high resident')
+
+
 def validate_images(high, boot):
     if not 132 <= len(high) <= END - HIGH or not 8 <= len(boot) <= SECTOR:
         raise ValueError('invalid resident image size')
@@ -107,19 +137,26 @@ def validate_images(high, boot):
 def extract(data):
     high_parts = []
     boot = None
+    boot2 = None
     for name, vma, lma, payload in Elf(data).allocated():
         last = lma + len(payload)
         if name == '.xip_hdr' and vma == lma == XIP and last <= XIP + SECTOR:
             if boot is not None:
                 raise ValueError('duplicate boot header')
             boot = payload
+        elif name == '.boot2' and vma == lma == XIP and len(payload) == BOOT2:
+            if boot2 is not None:
+                raise ValueError('duplicate BOOT2')
+            boot2 = payload
         elif name == '.erase' and vma == lma == ZERO and len(payload) == SECTOR:
             pass  # ZERO_BLOCK is application-specific, never part of the bundle.
         elif HIGH <= lma < last <= END:
             high_parts.append((lma, payload))
         else:
             raise ValueError(f'unexpected resident section {name} at 0x{lma:08x}')
-    if boot is None or not high_parts:
+    if boot is not None and boot2 is not None:
+        raise ValueError('both RP2350 boot header and RP2040 BOOT2')
+    if not high_parts or (boot is None and boot2 is None):
         raise ValueError('missing boot header or resident data')
     high_parts.sort(key=lambda x: x[0])
     if high_parts[0][0] != HIGH:
@@ -140,8 +177,23 @@ def extract(data):
             raise ValueError('overlapping resident sections or section beyond flash_end')
         high[addr - HIGH:addr - HIGH + len(payload)] = payload
         previous = addr + len(payload)
+    if boot2 is not None:
+        # P1 template: the resident's initial MSP (its high SDK vector table)
+        # and ch_p1_reset, then the BOOT2 that installation writes.
+        msp = struct.unpack_from('<I', high, P1_VECTORS - HIGH)[0]
+        boot = struct.pack('<2I', msp, P1_RESET) + boot2
+        validate_p1_boot(boot)
     validate_images(high, boot)
-    return bytes(high), boot
+    return bytes(high), boot, boot2 is not None
+
+
+def validate_installable_p1_resident(data, high, boot):
+    syms = Elf(data).symbols()
+    msp, reset = struct.unpack_from('<2I', boot)
+    if ((syms.get('ch_p1_reset', 0) & ~1) != (P1_RESET & ~1) or
+            (syms.get('ch_resident_installable', 0) & ~1) != (P1_RESET & ~1) or
+            syms.get('__vectors') != P1_VECTORS or syms.get('__StackTop') != msp):
+        raise ValueError('INSTALLABLE requires the RP2040 resident early reset at 0x10fc0200')
 
 
 def validate_installable_resident(data, high, boot):
@@ -165,13 +217,18 @@ def validate_installable_resident(data, high, boot):
 def pack(data, profile, video, hid, flash_kib, installable=False):
     if profile not in PROFILES or video not in VIDEOS or hid not in (0, 1):
         raise ValueError('invalid hardware profile')
-    if profile == 'PCp2' and video != 'HDMI':
-        raise ValueError('PCp2 requires HDMI')
+    if profile in ('PCp2', 'PCp1') and video != 'HDMI':
+        raise ValueError(f'{profile} requires HDMI')
     if flash_kib not in (1024, 2048, 4096, 8192, 16384):
         raise ValueError('unsupported physical flash capacity')
-    high, boot = extract(data)
+    high, boot, p1 = extract(data)
+    if (profile in P1) != p1:
+        raise ValueError('profile does not match the resident CPU')
     if installable:
-        validate_installable_resident(data, high, boot)
+        if profile in P1:
+            validate_installable_p1_resident(data, high, boot)
+        else:
+            validate_installable_resident(data, high, boot)
     boot_off = align(HEADER.size + len(high), 4)
     total = align(boot_off + len(boot))
     prefix = struct.pack('<15I', MAGIC, 1, HEADER.size, total, HIGH, len(high), crc(high),
@@ -194,14 +251,32 @@ def parse_bundle(bundle):
             boot_off != align(HEADER.size + high_size, 4) or
             len(bundle) != align(boot_off + boot_size) or
             f[10] not in PROFILES.values() or f[11] not in VIDEOS.values() or
-            (f[10] == PROFILES['PCp2'] and f[11] != VIDEOS['HDMI']) or
+            (f[10] in (PROFILES['PCp2'], PROFILES['PCp1']) and f[11] != VIDEOS['HDMI']) or
+            ((f[10] in P1_IDS) != (boot_size == 8 + BOOT2)) or
             f[12] not in (0, 1) or f[13] not in (1024, 2048, 4096, 8192, 16384)):
         raise ValueError('invalid bundle layout/profile')
     high, boot = bundle[HEADER.size:HEADER.size + high_size], bundle[boot_off:boot_off + boot_size]
     if crc(high) != f[6] or crc(boot) != f[9]:
         raise ValueError('bundle payload CRC mismatch')
+    if f[10] in P1_IDS:
+        validate_p1_boot(boot)
     validate_images(high, boot)
     return f
+
+
+def validate_installable_p1_app(low, syms, bundle, fields, start):
+    msp, reset = struct.unpack_from('<2I', low, BOOT2)
+    resident_msp = struct.unpack_from('<I', bundle, fields[7])[0]
+    boot2 = bytes(low[:BOOT2])
+    words = boot2_words(boot2)
+    if (syms.get('__vectors') != XIP + BOOT2 or syms.get('_reset_handler') != reset or
+            msp != resident_msp or not reset & 1 or not XIP <= (reset & ~1) < start):
+        raise ValueError('INSTALLABLE requires the application SDK vectors at 0x10000100 and matching MSP')
+    if (boot2_crc(boot2) != struct.unpack_from('<I', boot2, BOOT2 - 4)[0] or
+            XIP + BOOT2 not in words or any(XIP + 0x200 <= w < END for w in words)):
+        raise ValueError('application must have its own SDK BOOT2 vectoring to 0x10000100')
+    if boot2 == bundle[fields[7] + 8:fields[7] + 8 + BOOT2]:
+        raise ValueError('application BOOT2 equals the resident BOOT2')
 
 
 def validate_installable_app(sections, syms, bundle, fields, start, stop):
@@ -211,6 +286,9 @@ def validate_installable_app(sections, syms, bundle, fields, start, stop):
         if XIP <= addr < XIP + SECTOR:
             n = min(len(payload), XIP + SECTOR - addr)
             low[addr-XIP:addr-XIP+n] = payload[:n]
+    if fields[10] in P1_IDS:
+        validate_installable_p1_app(low, syms, bundle, fields, start)
+        return
     msp, reset = struct.unpack_from('<2I', low)
     resident_msp = struct.unpack_from('<I', bundle, fields[7])[0]
     if (syms.get('__vectors') != XIP or syms.get('_reset_handler') != reset or

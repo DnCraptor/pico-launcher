@@ -16,6 +16,15 @@
 #define CH_INSTALL_HIGH_OFFSET (CH_RESIDENT_ABI_ADDRESS - CH_INSTALL_XIP_BASE)
 #define CH_INSTALL_PAGE 256u
 #define CH_INSTALL_ARCHIVE_MAGIC 0x3836d91au
+/* RP2040: sector zero begins with the 256-byte BOOT2, the vector table
+ * follows it. RP2350: the vector table is at the start of the image. */
+#if defined(PICO_RP2040) && PICO_RP2040
+#define CH_INSTALL_P1 1
+#define CH_INSTALL_VECTOR_OFFSET 256u
+#else
+#define CH_INSTALL_P1 0
+#define CH_INSTALL_VECTOR_OFFSET 0u
+#endif
 
 typedef enum ch_install_owner {
     CH_INSTALL_UNKNOWN = 0,
@@ -89,8 +98,9 @@ static inline bool ch_install_direct_vector_valid(const uint8_t *v,
     return msp > 0x20000000u && msp <= 0x20082000u && !(msp & 7u);
 }
 
-/* Check current P2 boot hook plus archived original application. Do not
- * parse the low bundle here: it may already have been replaced by a ROM. */
+/* Check current boot hook plus archived original application. Do not
+ * parse the low bundle here: it may already have been replaced by a ROM.
+ * `vector` is the whole low sector. */
 static inline bool ch_install_active_valid(const ch_install_request_t *r,
                                             const ch_install_io_t *io,
                                             const uint8_t *vector) {
@@ -100,11 +110,22 @@ static inline bool ch_install_active_valid(const ch_install_request_t *r,
     if (!high || !archive || !vector) return false;
     ch_resident_abi_v2 abi;
     memcpy(&abi, high, sizeof(abi));
+#if CH_INSTALL_P1
+    /* P1: the resident's BOOT2 replaced the application's, which is kept in
+     * the archive; the rest of the sector is unchanged. */
+    return ch_resident_abi_matches(&abi, CH_RESIDENT_ABI_ADDRESS + 0x201u) &&
+           ch_bundle_le32(archive + CH_BUNDLE_SECTOR_SIZE - 4u) == CH_INSTALL_ARCHIVE_MAGIC &&
+           ch_install_direct_vector_valid(archive + CH_INSTALL_VECTOR_OFFSET, r->app_reset, r->bundle_start) &&
+           memcmp(vector, archive, CH_INSTALL_VECTOR_OFFSET) &&
+           !memcmp(vector + CH_INSTALL_VECTOR_OFFSET, archive + CH_INSTALL_VECTOR_OFFSET,
+                   CH_BUNDLE_SECTOR_SIZE - CH_INSTALL_VECTOR_OFFSET - 4u);
+#else
     return ch_resident_abi_matches(&abi, ch_bundle_le32(vector + 4)) &&
            ch_bundle_le32(archive + CH_BUNDLE_SECTOR_SIZE - 4u) == CH_INSTALL_ARCHIVE_MAGIC &&
            ch_install_direct_vector_valid(archive, r->app_reset, r->bundle_start) &&
            !memcmp(vector, archive, 4u) &&
            !memcmp(vector + 8u, archive + 8u, CH_BUNDLE_SECTOR_SIZE - 12u);
+#endif
 }
 
 static inline uint8_t ch_install_expected(const ch_bundle_view_t *view, uint32_t n) {
@@ -134,11 +155,12 @@ static inline ch_install_result_t ch_install_stage(const ch_install_request_t *r
         r->image_end > CH_INSTALL_XIP_BASE + r->flash_bytes - CH_INSTALL_RESERVED)
         return CH_INSTALL_INVALID;
 
-    const uint8_t *vector = io->read(io->context, 0, r->owner == CH_INSTALL_RESIDENT ? CH_BUNDLE_SECTOR_SIZE : 8u);
+    const uint8_t *vector = io->read(io->context, 0, r->owner == CH_INSTALL_RESIDENT ?
+                                     CH_BUNDLE_SECTOR_SIZE : CH_INSTALL_VECTOR_OFFSET + 8u);
     if (r->owner == CH_INSTALL_RESIDENT)
         return ch_install_active_valid(r, io, vector) ? CH_INSTALL_ACTIVE : CH_INSTALL_INVALID;
-    if (!io->erase || !io->program ||
-        !ch_install_direct_vector_valid(vector, r->app_reset, r->bundle_start))
+    if (!io->erase || !io->program || !vector ||
+        !ch_install_direct_vector_valid(vector + CH_INSTALL_VECTOR_OFFSET, r->app_reset, r->bundle_start))
         return CH_INSTALL_INVALID;
 
     const uint32_t bundle_size = r->bundle_end - r->bundle_start;
