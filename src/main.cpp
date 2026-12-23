@@ -452,7 +452,7 @@ public:
     void draw(const ch_browser_options_t *options, void *context,
               const ch_browser_selection_t &selection) {
         const bool enter = !ch_browser_key_binding(options, 0x001c);
-        const bool start = !ch_browser_pad_binding(options, DPAD_START);
+        const bool start = !ch_browser_pad_binding(options, DPAD_A);
         const char *run_label = "Run ";
         if (selection.filename) {
             if (selection.is_directory) run_label = "Open ";
@@ -464,13 +464,13 @@ public:
         // The primary action and registered app shortcuts take precedence.
         // Generic file utilities remain available on subsequent Tab pages.
         const size_t extra_count = count_ - 5;
-        const char *primary = extra_count ? "Ent" : "Enter/START";
+        const char *primary = extra_count ? "Ent" : "Enter/A";
 #ifndef HID
         // The stock USB hint uses nine cells. Keep all six actions on the
         // 53-column HDMI footer, including Open/Flash (one/two more cells
         // than Run). The full Enter/START spelling is in F1 help.
         if (!extra_count && ui_video_cols() <= 57u)
-            primary = "Ent/St";
+            primary = "Ent/A";
 #endif
         bool changed = assign(items_[0], {enter && start ? primary :
                                           enter ? "Enter" : start ? "START" : nullptr,
@@ -494,8 +494,8 @@ public:
                                         f8 || del ? "Del" : nullptr});
 #ifndef HID
         const bool f10 = !ch_browser_key_binding(options, 0x0044);
-        const bool a = !ch_browser_pad_binding(options, DPAD_A);
-        changed |= assign(right_, {f10 && a ? "F10/A" : f10 ? "F10" : a ? "A" : nullptr,
+        const bool a = !ch_browser_pad_binding(options, DPAD_SELECT);
+        changed |= assign(right_, {f10 && a ? "F10/A" : f10 ? "F10" : a ? "Sel" : nullptr,
                                    f10 || a ? "USB" : nullptr});
 #endif
         if (changed) ui_browser_footer_reset();
@@ -524,7 +524,7 @@ static void browser_help(const ch_browser_callbacks_t *callbacks) {
     input = 0;
     static const char *const default_lines[] = {
         "Browser",
-        "Enter/START  Open dir, run UF2, or view file",
+        "Enter/A      Open dir, run UF2, or view file",
         "F1           Help",
         "Tab          More footer shortcuts",
         "F3           View selected file",
@@ -534,7 +534,7 @@ static void browser_help(const ch_browser_callbacks_t *callbacks) {
         "PgUp/PgDn    Move by half page",
         "Home/End     First/last item",
 #ifndef HID
-        "F10/A        SD-card as USB-drive for your PC",
+        "F10/Select   SD-card as USB-drive for your PC",
 #endif
         "Esc/B        Leave launcher",
         "",
@@ -922,7 +922,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
 
 #ifndef HID
             // F10 / gamepad A: expose the SD card as a USB MSC device.
-            if (pad & DPAD_A || key == 0x44) {
+            if (pad & DPAD_SELECT || key == 0x44) {
                 ui_message_box("SD Cardreader mode",
                                "Mounting SD Card. Use safe eject",
                                "to continue...", 40, 13, 1);
@@ -1059,9 +1059,9 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
             if (current_item >= visible) current_item = visible ? visible - 1 : 0;
             if (current_item < 0) current_item = 0;
 
-            if (visible && debounce && ((pad & DPAD_START) != 0 || key == 0x1C)) {
+            if (visible && debounce && ((pad & DPAD_A) != 0 || key == 0x1C)) {
                 const auto &file_at_cursor = window.at(current_item);
-
+				sleep_ms(200); //debounce joy press
                 if (file_at_cursor.is_directory) {
                     if (strcmp(file_at_cursor.filename, "..") == 0) {
                         const char* lastBackslash = strrchr(basepath, '\\');
@@ -1108,7 +1108,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                     break;
                 } else {
                     input = 0;
-                    file_viewer_run(tmp);
+                    if(key == 0x1C) file_viewer_run(tmp);
                     input = 0;
                     debounce = false;
                     draw_filebrowser_header(basepath, tmp, sizeof(tmp));
