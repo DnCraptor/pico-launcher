@@ -213,7 +213,8 @@ static void sega_pads(bool mcp) {
 static void buttons(unsigned n, bool mcp) {
     uint8_t d[2] = {0xff, 0xff};
     const bool ok = mcp ? mcp_get(d, 2) : rd(d, n) == (int)n;
-    state1 = ok ? ch_i2cjoy_from_word((uint16_t)~(d[0] << 8 | d[1])) : 0;
+	//state1 = ok ? ch_i2cjoy_from_word((uint16_t)~(d[0] << 8 | d[1])) : 0;
+    state1 = ok ? ch_i2cjoy_from_i16((uint16_t)~(d[0] << 8 | d[1])) : 0;
     state2 = 0;
 }
 

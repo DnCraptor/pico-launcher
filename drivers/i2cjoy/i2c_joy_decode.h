@@ -18,7 +18,9 @@
 #define CH_I2CJOY_EAST   0x010000u /* SNES A (DPAD_Y) */
 #define CH_I2CJOY_NORTH  0x040000u /* SNES X (DPAD_X) */
 #define CH_I2CJOY_LT     0x100000u
-#define CH_I2CJOY_RT     0x400000u
+#define CH_I2CJOY_RT     0x200000u
+#define CH_I2CJOY_ZL     0x400000u
+#define CH_I2CJOY_ZR     0x800000u
 
 /* The joysticks library word: bit 15 is the first bit shifted out of a
  * (S)NES pad, bit 4 the twelfth; 1 = pressed. The PCF8574/PCF8575 and
@@ -28,6 +30,24 @@ static inline uint32_t ch_i2cjoy_from_word(uint16_t pressed) {
     for (unsigned k = 0; k < 12; ++k)
         if (pressed & (0x8000u >> k)) out |= 1u << (2 * k);
     return out;
+}
+
+static inline uint32_t ch_i2cjoy_from_i16(uint16_t pressed) {
+    const uint8_t hi = (uint8_t)(pressed>>8), lo = (uint8_t)(pressed & 0xff00u);
+    uint32_t out = 0;
+    if (hi & 0x01) out |= CH_I2CJOY_RIGHT;
+    if (hi & 0x02) out |= CH_I2CJOY_LEFT;
+    if (hi & 0x04) out |= CH_I2CJOY_DOWN;
+    if (hi & 0x08) out |= CH_I2CJOY_UP;
+    if (hi & 0x10) out |= CH_I2CJOY_START;
+    if (hi & 0x20) out |= CH_I2CJOY_SELECT;
+    if (hi & 0x40) out |= CH_I2CJOY_A;
+    if (hi & 0x80) out |= CH_I2CJOY_B;
+    if (lo & 0x01) out |= CH_I2CJOY_NORTH;
+    if (lo & 0x02) out |= CH_I2CJOY_EAST;
+    if (lo & 0x04) out |= CH_I2CJOY_LT;
+    if (lo & 0x08) out |= CH_I2CJOY_RT;
+    return out;   
 }
 
 /* One (S)NES pad read through an expander, 13 clocks; line[k] is the data
@@ -76,8 +96,8 @@ static inline uint32_t ch_i2cjoy_wii(unsigned fmt, const uint8_t *r, uint8_t cx,
     uint32_t out = 0;
     int x, y, dead;
     if (fmt == 0) {
-        if (!(r[5] & 0x01)) out |= CH_I2CJOY_A; /* Z */
-        if (!(r[5] & 0x02)) out |= CH_I2CJOY_B; /* C */
+        if (!(r[5] & 0x01)) out |= CH_I2CJOY_B; /* Z */
+        if (!(r[5] & 0x02)) out |= CH_I2CJOY_A; /* C */
         x = r[0]; y = r[1]; dead = 48;
     } else {
         const unsigned o = fmt == 1 ? 4 : fmt == 2 ? 7 : 6;
@@ -88,14 +108,15 @@ static inline uint32_t ch_i2cjoy_wii(unsigned fmt, const uint8_t *r, uint8_t cx,
         if (b0 & 0x20) out |= CH_I2CJOY_LT;     /* L */
         if (b0 & 0x40) out |= CH_I2CJOY_DOWN;
         if (b0 & 0x80) out |= CH_I2CJOY_RIGHT;
+        
         if (b1 & 0x01) out |= CH_I2CJOY_UP;
         if (b1 & 0x02) out |= CH_I2CJOY_LEFT;
-        if (b1 & 0x04) out |= CH_I2CJOY_RT;     /* ZR */
+        if (b1 & 0x04) out |= CH_I2CJOY_ZR;     /* ZR */
         if (b1 & 0x08) out |= CH_I2CJOY_NORTH;  /* x */
-        if (b1 & 0x10) out |= CH_I2CJOY_EAST;   /* a */
-        if (b1 & 0x20) out |= CH_I2CJOY_B;      /* y */
-        if (b1 & 0x40) out |= CH_I2CJOY_A;      /* b */
-        if (b1 & 0x80) out |= CH_I2CJOY_LT;     /* ZL */
+        if (b1 & 0x10) out |= CH_I2CJOY_A;      /* a */
+        if (b1 & 0x20) out |= CH_I2CJOY_EAST;   /* y */
+        if (b1 & 0x40) out |= CH_I2CJOY_B;      /* b */
+        if (b1 & 0x80) out |= CH_I2CJOY_ZL;     /* ZL */
         if (fmt == 1) { x = r[0] & 0x3f; y = r[1] & 0x3f; dead = 12; }
         else { x = r[0]; y = r[2]; dead = 48; }
     }
