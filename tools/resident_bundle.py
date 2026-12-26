@@ -19,7 +19,8 @@ P1_IDS = {PROFILES[p] for p in P1}
 BOOT2 = 256
 P1_RESET = HIGH + 0x201  # ch_p1_reset, fixed by the resident linker script
 P1_VECTORS = HIGH + 0x100
-VIDEOS = {'HDMI': 1, 'VGA': 2, 'TV': 3, 'TV-SOFT': 4, 'TFT-ST7789': 5, 'TFT-ILI9341': 6}
+VIDEOS = {'HDMI': 1, 'VGA': 2, 'TV': 3, 'TV-SOFT': 4, 'TFT-ST7789': 5, 'TFT-ILI9341': 6,
+          'VGA-HDMI': 7}
 
 
 def align(n, a=SECTOR):
@@ -219,6 +220,8 @@ def pack(data, profile, video, hid, flash_kib, installable=False):
         raise ValueError('invalid hardware profile')
     if profile in ('PCp2', 'PCp1') and video != 'HDMI':
         raise ValueError(f'{profile} requires HDMI')
+    if profile == 'z0p2' and video == 'VGA-HDMI':
+        raise ValueError('z0p2 has no VGA')
     if flash_kib not in (1024, 2048, 4096, 8192, 16384):
         raise ValueError('unsupported physical flash capacity')
     high, boot, p1 = extract(data)
@@ -252,6 +255,7 @@ def parse_bundle(bundle):
             len(bundle) != align(boot_off + boot_size) or
             f[10] not in PROFILES.values() or f[11] not in VIDEOS.values() or
             (f[10] in (PROFILES['PCp2'], PROFILES['PCp1']) and f[11] != VIDEOS['HDMI']) or
+            (f[10] == PROFILES['z0p2'] and f[11] == VIDEOS['VGA-HDMI']) or
             ((f[10] in P1_IDS) != (boot_size == 8 + BOOT2)) or
             f[12] not in (0, 1) or f[13] not in (1024, 2048, 4096, 8192, 16384)):
         raise ValueError('invalid bundle layout/profile')

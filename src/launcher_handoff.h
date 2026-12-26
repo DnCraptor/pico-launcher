@@ -11,6 +11,11 @@
 #define CH_HANDOFF_MENU_READY 3u
 #define CH_HANDOFF_OWNER_READY 4u
 #define CH_HANDOFF_OWNER_MENU_READY 5u
+/* From an application to itself across a reset: copy the embedded Resident to
+ * the high flash, then flash the requested UF2. The argument is the path hash,
+ * as for FLASH. OVER: the user agreed to lose unidentified high data. */
+#define CH_HANDOFF_INSTALL 6u
+#define CH_HANDOFF_INSTALL_OVER 7u
 #define CH_HANDOFF_PATH_MAX 255u
 #define CH_HANDOFF_REQUEST_FILE "/.ch-launcher-request"
 
@@ -22,7 +27,8 @@ static inline uint32_t ch_handoff_decode(uint32_t signature, uint32_t command,
                                         uint32_t argument, uint32_t check) {
     if (signature != CH_HANDOFF_MAGIC || check != ch_handoff_check(command, argument))
         return 0;
-    if (command == CH_HANDOFF_FLASH)
+    if (command == CH_HANDOFF_FLASH || command == CH_HANDOFF_INSTALL ||
+        command == CH_HANDOFF_INSTALL_OVER)
         return command;
     if ((command == CH_HANDOFF_ENTER_MENU || command == CH_HANDOFF_MENU_READY) && !argument)
         return command;

@@ -37,13 +37,9 @@ static inline ch_launcher_owner_t ch_launcher_take_owner(uint32_t image_start) {
     return unknown;
 }
 
-/* Close all app files before calling. Only persist the request; the app
- * unmounts SD, arms CH_HANDOFF_FLASH and performs its safe hardware reset.
- * No resetting, high flash programming or scratch modifications here. */
-static inline bool ch_launcher_prepare_flash(ch_launcher_owner_t owner,
-        uint32_t image_start, const char *path, uint32_t *hash) {
-    if (!path || !hash || watchdog_hw->scratch[0] ||
-        !ch_launcher_owner_valid(owner, image_start)) return false;
+/* Close all app files before calling: only the request file, no scratch. */
+static inline bool ch_launcher_write_request(const char *path, uint32_t *hash) {
+    if (!path || !hash) return false;
     size_t len = 0;
     while (len <= CH_HANDOFF_PATH_MAX && path[len]) ++len;
     if (!ch_handoff_valid_path(path, len)) return false;
@@ -59,6 +55,16 @@ static inline bool ch_launcher_prepare_flash(ch_launcher_owner_t owner,
     }
     *hash = ch_handoff_path_hash(path, len);
     return true;
+}
+
+/* Close all app files before calling. Only persist the request; the app
+ * unmounts SD, arms CH_HANDOFF_FLASH and performs its safe hardware reset.
+ * No resetting, high flash programming or scratch modifications here. */
+static inline bool ch_launcher_prepare_flash(ch_launcher_owner_t owner,
+        uint32_t image_start, const char *path, uint32_t *hash) {
+    if (!path || !hash || watchdog_hw->scratch[0] ||
+        !ch_launcher_owner_valid(owner, image_start)) return false;
+    return ch_launcher_write_request(path, hash);
 }
 
 /* Check only after standalone execution has been established. */

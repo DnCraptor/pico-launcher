@@ -30,7 +30,8 @@ static inline int ch_bundle_profile_p1(uint32_t profile) {
     return profile >= CH_BUNDLE_M1P1 && profile <= CH_BUNDLE_PCP1;
 }
 enum { CH_BUNDLE_HDMI = 1, CH_BUNDLE_VGA, CH_BUNDLE_TV,
-       CH_BUNDLE_SOFTTV, CH_BUNDLE_ST7789, CH_BUNDLE_ILI9341 };
+       CH_BUNDLE_SOFTTV, CH_BUNDLE_ST7789, CH_BUNDLE_ILI9341,
+       CH_BUNDLE_VGA_HDMI /* found at power-on */ };
 
 typedef struct ch_bundle_view {
     const uint8_t *high_data, *boot_template;
@@ -118,8 +119,9 @@ static inline int ch_bundle_validate(const uint8_t *p, size_t available,
         boot_off != ((CH_BUNDLE_HEADER_SIZE + high + 3u) & ~3u) ||
         boot < 8u || boot > CH_BUNDLE_SECTOR_SIZE || boot_off > total ||
         boot > total - boot_off || total != ((boot_off + boot + 4095u) & ~4095u) ||
-        profile < 1u || profile > 7u || video < 1u || video > 6u ||
+        profile < 1u || profile > 7u || video < 1u || video > 7u ||
         ((profile == CH_BUNDLE_PCP2 || profile == CH_BUNDLE_PCP1) && video != CH_BUNDLE_HDMI) ||
+        (profile == CH_BUNDLE_Z0P2 && video == CH_BUNDLE_VGA_HDMI) ||
         (ch_bundle_profile_p1(profile) && boot != CH_BUNDLE_P1_BOOT_SIZE) || flags > 1u ||
         kib < 1024u || kib > 16384u || (kib & (kib - 1u))) return 0;
     const uint8_t *image = p + CH_BUNDLE_HEADER_SIZE, *header = p + boot_off;

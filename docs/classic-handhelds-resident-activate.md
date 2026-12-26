@@ -67,6 +67,33 @@ the bundle is not read, as it may already hold cartridge data.
 UNKNOWN is denied; MOS/Kickstarter never access high flash or JEDEC.
 There is no automatic Resident update when an existing Resident owns boot.
 
+## Installation on demand (recommended)
+
+The bundle stays in the low image. It is copied to the high flash only when
+the user starts another firmware, and gets control to flash it:
+
+1. Browser callback for a UF2, when no Resident owns the boot: check the
+   direct boot and `ch_high_identify_flash()`; refuse for `CH_HIGH_MOS`, ask
+   for `CH_HIGH_UNKNOWN` (`ch_browser_confirm()`); then
+   `ch_launcher_write_request()`, unmount SD,
+   `ch_handoff_set(CH_HANDOFF_INSTALL or CH_HANDOFF_INSTALL_OVER, hash)` and
+   the application's safe watchdog reset.
+2. Early in main(), after `ch_launcher_take_owner()` and under the startup
+   contract above:
+
+```c
+const ch_install_order_t order = ch_launcher_take_install();
+if (order.pending) {
+    result = ch_resident_activate_request(CH_INSTALL_DIRECT, reset, profile,
+        video, flags, sector_words, order.overwrite_unknown, &order.hash);
+    // Returned: nothing was flashed. Delete CH_HANDOFF_REQUEST_FILE, tell why.
+}
+```
+
+On success it arms `CH_HANDOFF_FLASH` instead of the application restart, so
+the Resident starts and flashes the chosen UF2. An ordinary boot of the
+application never writes to the high flash. pico-nes uses this.
+
 ## Commit order and recovery
 
 1. Validate ordinary direct vectors, both boot metadata blocks, installation

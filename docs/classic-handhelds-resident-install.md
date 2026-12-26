@@ -19,7 +19,20 @@ those boot environments. Never unconditionally select DIRECT.
 | Unknown | Deny | No |
 | MOS / Kickstarter | Leave high flash untouched | Yes |
 | Existing active Resident | Validate current reset and archived original app | Yes on success |
-| Direct standalone | Validate and stage high image | **No**, until boot activation |
+| Direct standalone | Identify the high flash, validate and stage high image | **No**, until boot activation |
+
+## What is already in the high flash
+
+A direct boot says who runs now, not whose data lies in the top 260 KiB.
+`resident_high.h` identifies it, read-only (`ch_high_identify_flash()`), and
+`ch_install_stage()` / `ch_install_activate()` obey it before the first erase:
+
+| Kind | Signature | Direct installation |
+| --- | --- | --- |
+| `CH_HIGH_EMPTY` | all erased (a ZERO_BLOCK with an archive marker is a leftover) | allowed |
+| `CH_HIGH_LAUNCHER` | Resident ABI descriptor at 0x10FC0000 | only its differing sectors are written |
+| `CH_HIGH_MOS` | API table of Murmulator OS / MOS2 at 0x10FFF000 (32 Thumb pointers) | `CH_INSTALL_OCCUPIED`, always |
+| `CH_HIGH_UNKNOWN` | anything else | `CH_INSTALL_OCCUPIED`, unless `overwrite_unknown` (the user agreed) |
 
 For the active-resident branch, verify the P2 boot descriptor and the current
 reset vector, plus the normal ZERO_BLOCK marker and original reset vector of

@@ -32,14 +32,16 @@ static void make_bundle(uint8_t *p, uint32_t kib) {
     word(p+60, ch_bundle_crc32(p,60));
 }
 
-typedef struct mock {
+typedef struct mock mock;
+static void activation_prepare(mock *m, bool version);
+struct mock {
     uint8_t *flash;
     uint32_t size, reads, writes, erases, fail_at;
     bool bad_alias, corrupt_program, bad_zero_alias;
     uint32_t replaces, replace_fail, corrupt_replace;
     uint32_t real_bundle_off, real_reset;
     uint8_t mismapped[4096];
-} mock;
+};
 
 static const uint8_t *rd(void *ctx, uint32_t off, size_t n) {
     mock *m = ctx; ++m->reads;
@@ -83,6 +85,7 @@ static void prepare(mock *m, uint32_t size) {
     m->bad_alias=m->corrupt_program=m->bad_zero_alias=false;
     m->replaces=m->replace_fail=m->corrupt_replace=0;
     memset(m->flash, 0xa5, size);
+    memset(m->flash + size - CH_INSTALL_RESERVED, 0xff, CH_INSTALL_RESERVED); // empty top
     memset(m->mismapped, 0x77, sizeof(m->mismapped));
     word(m->flash, 0x20082000u); word(m->flash+4, APP_RST);
     make_bundle(m->flash+APP_OFF,size/1024);
@@ -96,14 +99,14 @@ static void check_capacity(uint32_t size) {
     ch_install_io_t io={&m,rd,er,pg};
     ch_install_request_t r={CH_INSTALL_DIRECT,size,CH_INSTALL_XIP_BASE+APP_OFF,
         CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N,CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N+256,
-        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID};
+        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID,false};
     uint32_t lowcrc=ch_bundle_crc32(m.flash,size-CH_BUNDLE_HIGH_MAX);
     assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED);
     assert(!ch_install_can_reclaim(CH_INSTALL_STAGED));
     assert(m.erases==3 && m.writes>m.erases);
     assert(!memcmp(m.flash+size-CH_BUNDLE_HIGH_MAX,m.flash+APP_OFF+64,HIGH_N));
     for (uint32_t i=HIGH_N;i<SPAN;++i) assert(m.flash[size-CH_BUNDLE_HIGH_MAX+i]==0xff);
-    assert(m.flash[size-CH_BUNDLE_HIGH_MAX+SPAN]==0xa5);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_LAUNCHER);
     protected_same(&m,lowcrc);
     uint32_t writes=m.writes;
     assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED && m.writes==writes);
@@ -130,6 +133,78 @@ static void check_capacity(uint32_t size) {
     r.owner=CH_INSTALL_UNKNOWN;
     assert(ch_install_stage(&r,&io)==CH_INSTALL_DENIED && m.reads==reads);
     assert(!ch_install_can_reclaim(CH_INSTALL_DENIED));
+    free(m.flash);
+}
+
+static void mos_table(mock *m) {
+    for (uint32_t i=0;i<CH_HIGH_MOS_ENTRIES;++i)
+        word(m->flash+m->size-4096+i*4, (i&1 ? 0x10fc4001u : 0x20001001u)+i*32u);
+}
+static bool replace_sector(void *ctx,uint32_t off,const uint8_t *sector);
+
+/* What is in the top flash decides whether the copy may be made at all. */
+static void check_occupied(uint32_t size) {
+    mock m={0}; m.flash=malloc(size); assert(m.flash);
+    const ch_install_io_t io={&m,rd,er,pg};
+    ch_install_request_t r={CH_INSTALL_DIRECT,size,CH_INSTALL_XIP_BASE+APP_OFF,
+        CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N,CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N+256,
+        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID,false};
+    uint32_t scratch[1024];
+    uint8_t *high;
+    prepare(&m,size); high=m.flash+size-CH_BUNDLE_HIGH_MAX;
+    assert(ch_high_identify(rd,&m)==CH_HIGH_EMPTY);
+    assert(ch_high_identify(NULL,NULL)==CH_HIGH_UNKNOWN);
+
+    // Murmulator OS: refused, also with the user's consent for unknown data
+    memset(high,0x5a,CH_BUNDLE_HIGH_MAX); mos_table(&m);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_MOS);
+    uint32_t crc=ch_bundle_crc32(m.flash,size);
+    for (unsigned over=0;over<2;++over) {
+        r.overwrite_unknown=over;
+        assert(ch_install_stage(&r,&io)==CH_INSTALL_OCCUPIED);
+        assert(!m.writes && !m.replaces && ch_bundle_crc32(m.flash,size)==crc);
+    }
+    assert(!ch_install_can_reclaim(CH_INSTALL_OCCUPIED));
+    r.overwrite_unknown=false;
+
+    // The table alone (an OS in the last 128 KiB) is enough
+    prepare(&m,size); mos_table(&m);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_MOS && ch_install_stage(&r,&io)==CH_INSTALL_OCCUPIED);
+
+    // One foreign byte anywhere: only with consent; beyond the image it stays
+    const uint32_t at[]={0,SPAN+5,CH_BUNDLE_HIGH_MAX-1};
+    for (unsigned i=0;i<3;++i) {
+        prepare(&m,size); high[at[i]]=0;
+        assert(ch_high_identify(rd,&m)==CH_HIGH_UNKNOWN);
+        assert(ch_install_stage(&r,&io)==CH_INSTALL_OCCUPIED && !m.writes);
+        r.overwrite_unknown=true;
+        assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED);
+        r.overwrite_unknown=false;
+        assert(ch_high_identify(rd,&m)==CH_HIGH_LAUNCHER);
+        if (at[i]>=SPAN) assert(high[at[i]]==0);
+    }
+
+    // ZERO_BLOCK: data without a marker is not ours, a marked leftover is free
+    prepare(&m,size); memset(m.flash+size-CH_INSTALL_RESERVED,0,4096);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_UNKNOWN);
+    word(m.flash+size-CH_INSTALL_RESERVED+4092,0x3836d91bu);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_EMPTY);
+
+    // Our older launcher is updated in place, also over a former OS
+    prepare(&m,size);
+    assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED);
+    high[HIGH_N-1]^=0x10;
+    const uint32_t erases=m.erases;
+    assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED && m.erases==erases+1);
+    mos_table(&m);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_LAUNCHER);
+    assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED && m.erases==erases+1);
+
+    // The full activation obeys the same rule: neither archive nor low sector
+    activation_prepare(&m,false); mos_table(&m);
+    crc=ch_bundle_crc32(m.flash,size);
+    assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_OCCUPIED);
+    assert(!m.writes && !m.replaces && ch_bundle_crc32(m.flash,size)==crc);
     free(m.flash);
 }
 
@@ -178,7 +253,7 @@ static void check_activation(uint32_t size) {
     const ch_install_io_t io={&m,rd,er,pg};
     ch_install_request_t r={CH_INSTALL_DIRECT,size,CH_INSTALL_XIP_BASE+APP_OFF,
         CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N,CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N+256,
-        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID};
+        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID,false};
     uint32_t scratch[1024];
     uint8_t original[4096];
     activation_prepare(&m, size == (2u<<20));
@@ -282,7 +357,7 @@ static void check_real_image(const char *path, uint32_t bundle_start, uint32_t b
         m.real_bundle_off=bundle_start-CH_INSTALL_XIP_BASE; m.real_reset=reset;
         ch_install_io_t io={&m,rd,er,pg};
         ch_install_request_t r={CH_INSTALL_DIRECT,size,bundle_start,bundle_end,
-            CH_INSTALL_XIP_BASE+(uint32_t)length,reset,view.profile,view.video,view.flags};
+            CH_INSTALL_XIP_BASE+(uint32_t)length,reset,view.profile,view.video,view.flags,false};
         assert(ch_install_activate(&r,&io,replace_sector,scratch)==CH_INSTALL_ACTIVATED);
         assert(m.replaces==2 && ch_bundle_le32(m.flash+4)==view.reset);
         assert(!memcmp(image,m.flash,4) && !memcmp(image+8,m.flash+8,(size_t)length-8));
@@ -310,6 +385,7 @@ int main(int argc, char **argv) {
     assert(argc == 1);
     for(uint32_t size=1u<<20;size<=16u<<20;size*=2) {
         check_capacity(size);
+        check_occupied(size);
         check_activation(size);
     }
     mock m={0}; m.flash=malloc(2u<<20); assert(m.flash);
@@ -317,7 +393,7 @@ int main(int argc, char **argv) {
     ch_install_io_t io={&m,rd,er,pg};
     ch_install_request_t r={CH_INSTALL_DIRECT,m.size,CH_INSTALL_XIP_BASE+APP_OFF,
         CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N,CH_INSTALL_XIP_BASE+APP_OFF+BUNDLE_N+256,
-        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID};
+        APP_RST,CH_BUNDLE_M2P2,CH_BUNDLE_HDMI,CH_BUNDLE_HID,false};
     assert(ch_install_stage(&r,&io)==CH_INSTALL_STAGED);
     unsigned writes=m.writes;
     // Fail at each erase/program callback, then retry. Boot, ZERO and bundle stay intact.

@@ -23,8 +23,9 @@ parent's resolved hardware configuration, not independent cache options.
 
 * PROFILE: `m1p2`, `m2p2`, `z0p2`, `PCp2` (existing launcher wiring profiles;
   `pico2` alone cannot distinguish M1 and M2).
-* VIDEO: `HDMI`, `VGA`, `TV`, `TV-SOFT`, `TFT-ST7789`, `TFT-ILI9341`.
-  PCp2 accepts HDMI only. The caller resolves the video selection once.
+* VIDEO: `HDMI`, `VGA`, `TV`, `TV-SOFT`, `TFT-ST7789`, `TFT-ILI9341`,
+  `VGA-HDMI` (both drivers, the output is found at power-on; standalone:
+  `-DVGA_HDMI=ON`). PCp2 accepts HDMI only, z0p2 has no VGA. The caller resolves the video selection once.
 * HID: explicit ON/OFF. FLASH_KIB: positive integer, defaults to 4096.
   The actual flash capacity is still detected at runtime. The resident uses
   the existing logical 16 MiB XIP layout.

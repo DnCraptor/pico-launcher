@@ -61,12 +61,14 @@ static bool __no_inline_not_in_flash_func(ch_install_hw_replace)(void *context,
 /* Same early-core0 / exclusive flash contract as stage_embedded. Caller
  * provides a full, word-aligned internal SRAM sector (not the default stack
  * and not PSRAM). On successful DIRECT activation this call does NOT return:
- * a normal watchdog timeout runs the installed Resident's pre-CRT path.
- * The next boot must separately establish RESIDENT ownership before reclaim.
- * No changes or capacity probe whatsoever for external OS ownership. */
-static inline ch_install_result_t ch_resident_activate_embedded(ch_install_owner_t owner,
+ * a normal watchdog timeout runs the installed Resident. Without a flash
+ * request its pre-CRT path re-enters the application; with one (flash_hash,
+ * the hash of the path in CH_HANDOFF_REQUEST_FILE) the Resident flashes that
+ * UF2. The next boot must separately establish RESIDENT ownership before
+ * reclaim. No changes or capacity probe whatsoever for external OS ownership. */
+static inline ch_install_result_t ch_resident_activate_request(ch_install_owner_t owner,
         uint32_t app_reset, uint32_t profile, uint32_t video, uint32_t flags,
-        uint32_t *sector_words) {
+        uint32_t *sector_words, bool overwrite_unknown, const uint32_t *flash_hash) {
     if (owner != CH_INSTALL_DIRECT)
         return ch_resident_stage_embedded(owner, app_reset, profile, video, flags);
     if (get_core_num() != 0) return CH_INSTALL_DENIED;
@@ -79,7 +81,7 @@ static inline ch_install_result_t ch_resident_activate_embedded(ch_install_owner
         (uint32_t)(uintptr_t)__ch_resident_bundle_start__,
         (uint32_t)(uintptr_t)__ch_resident_bundle_end__,
         (uint32_t)(uintptr_t)__flash_binary_end,
-        app_reset, profile, video, flags
+        app_reset, profile, video, flags, overwrite_unknown
     };
     const ch_install_io_t io = {NULL, ch_install_hw_read, ch_install_hw_erase, ch_install_hw_program};
     const uint32_t irq = save_and_disable_interrupts();
@@ -104,13 +106,47 @@ static inline ch_install_result_t ch_resident_activate_embedded(ch_install_owner
     }
     if (result == CH_INSTALL_ACTIVATED) {
         ch_handoff_clear();
-        // The resident's ordinary early handoff (P1: resident_p1_reset.S).
+        // The resident's ordinary early handoff (P1: resident_p1_reset.S),
+        // or none: a FLASH request goes to the resident's own main().
         *(volatile uint32_t *)(uintptr_t)(CH_ACTIVATE_MAILBOX + 4u) = 0;
-        *(volatile uint32_t *)(uintptr_t)CH_ACTIVATE_MAILBOX = 0x383da910u;
+        *(volatile uint32_t *)(uintptr_t)CH_ACTIVATE_MAILBOX = flash_hash ? 0u : 0x383da910u;
+        if (flash_hash) ch_handoff_set(CH_HANDOFF_FLASH, *flash_hash);
         watchdog_enable(100, true);
         for (;;) {} // no normal app return after changing the boot owner
     }
     restore_interrupts(irq);
     return result;
+}
+
+static inline ch_install_result_t ch_resident_activate_embedded(ch_install_owner_t owner,
+        uint32_t app_reset, uint32_t profile, uint32_t video, uint32_t flags,
+        uint32_t *sector_words) {
+    return ch_resident_activate_request(owner, app_reset, profile, video, flags,
+                                        sector_words, false, NULL);
+}
+
+/* On-demand installation: the Resident stays in the low image and is copied
+ * to the high flash only when the user starts another firmware.
+ *  1. In the browser: ch_high_identify_flash(), the user's consent if needed,
+ *     ch_launcher_write_request(), unmount SD, ch_handoff_set(INSTALL or
+ *     INSTALL_OVER, hash) and the application's safe watchdog reset.
+ *  2. Early in main(): ch_launcher_take_install(), then
+ *     ch_resident_activate_request() with &order.hash. A return is a failure:
+ *     nothing was flashed, delete CH_HANDOFF_REQUEST_FILE and tell the user. */
+typedef struct ch_install_order {
+    bool pending, overwrite_unknown;
+    uint32_t hash;
+} ch_install_order_t;
+
+static inline ch_install_order_t ch_launcher_take_install(void) {
+    ch_install_order_t order = {false, false, 0u};
+    const uint32_t command = ch_handoff_pending();
+    if (command == CH_HANDOFF_INSTALL || command == CH_HANDOFF_INSTALL_OVER) {
+        order.pending = true;
+        order.overwrite_unknown = command == CH_HANDOFF_INSTALL_OVER;
+        order.hash = watchdog_hw->scratch[2];
+        ch_handoff_clear(); // single shot
+    }
+    return order;
 }
 #endif

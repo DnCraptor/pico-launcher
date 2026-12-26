@@ -613,10 +613,13 @@ static void browser_help(const ch_browser_callbacks_t *callbacks) {
     }
 }
 
-static bool browser_confirm(const char *title, const char *line1, const char *line2) {
+bool ch_browser_confirm(const char *title, const char *line1, const char *line2) {
     ui_input_flush();
     input = 0;
     ui_message_box(title, line1, line2, 44, 15, 1);
+    // START / A: yes, SELECT / B: no; buttons still held do not count
+    constexpr uint32_t pad_yes = DPAD_START | DPAD_A, pad_no = DPAD_SELECT | DPAD_B;
+    uint32_t held = nespad_state;
 
     while (true) {
 #ifdef HID
@@ -637,6 +640,14 @@ static bool browser_confirm(const char *title, const char *line1, const char *li
                 input = 0;
                 return false;
             }
+        }
+        ch_services_gamepad_poll();
+        const uint32_t pad = nespad_state;
+        held &= pad;
+        if (pad & ~held & (pad_yes | pad_no)) {
+            ui_input_flush();
+            input = 0;
+            return !(pad & ~held & pad_no);
         }
         sleep_ms(1);
     }
@@ -870,7 +881,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
                              file_at_cursor.is_directory ? "Delete directory" : "Delete file",
                              file_at_cursor.filename);
 
-                    const bool confirmed = browser_confirm(
+                    const bool confirmed = ch_browser_confirm(
                         "Delete", prompt,
                         file_at_cursor.is_directory
                             ? "Enter/Y Delete directory tree  Esc/N Cancel"

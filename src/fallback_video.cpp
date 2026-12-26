@@ -47,6 +47,9 @@ void __time_critical_func(fallback_render_core)() {
 
 bool ch_fallback_video_start(void) {
     if (screen) return true;
+#if defined(VGA) && defined(HDMI)
+    video_detect_output(); // before the text width is used
+#endif
     // Core0 allocates before launching core1. Never free while video DMA is live.
     screen = static_cast<uint8_t *>(calloc(TEXTMODE_COLS * TEXTMODE_ROWS, 2));
     if (!screen) return false;

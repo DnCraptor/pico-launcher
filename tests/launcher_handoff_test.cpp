@@ -37,6 +37,10 @@ int main() {
     assert(hash != ch_handoff_path_hash(path, len - 1));
     assert(ch_handoff_decode(CH_HANDOFF_MAGIC, CH_HANDOFF_FLASH, hash,
                             ch_handoff_check(CH_HANDOFF_FLASH, hash)) == CH_HANDOFF_FLASH);
+    for (uint32_t cmd : {CH_HANDOFF_INSTALL, CH_HANDOFF_INSTALL_OVER}) {
+        assert(ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, hash, ch_handoff_check(cmd, hash)) == cmd);
+        assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, hash, ch_handoff_check(cmd, hash ^ 1)));
+    }
     for (uint32_t cmd : {CH_HANDOFF_ENTER_MENU, CH_HANDOFF_MENU_READY}) {
         assert(ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 0, ch_handoff_check(cmd, 0)) == cmd);
         assert(!ch_handoff_decode(CH_HANDOFF_MAGIC, cmd, 1, ch_handoff_check(cmd, 1)));

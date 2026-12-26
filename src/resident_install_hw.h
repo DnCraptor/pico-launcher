@@ -44,7 +44,7 @@ static inline ch_install_result_t ch_resident_stage_embedded(ch_install_owner_t 
         (uint32_t)(uintptr_t)__ch_resident_bundle_start__,
         (uint32_t)(uintptr_t)__ch_resident_bundle_end__,
         (uint32_t)(uintptr_t)__flash_binary_end,
-        app_reset, profile, video, flags
+        app_reset, profile, video, flags, false
     };
     if (owner == CH_INSTALL_UNKNOWN || owner == CH_INSTALL_MOS || owner == CH_INSTALL_KICKSTARTER)
         return ch_install_stage(&request, NULL);

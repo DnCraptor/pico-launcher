@@ -20,6 +20,7 @@ SOURCES = '''boot2/resident_reset_stub.S boot2/resident_high_vectors.S boot2/res
  drivers/ps2kbd/ps2kbd_mrmltr.pio drivers/ps2kbd/ps2kbd_mrmltr2.pio
  drivers/ps2/ps2.c drivers/usbhost/hid_app.cpp drivers/usb/usb.c
  drivers/hdmi/hdmi.c drivers/vga-nextgen/vga.c drivers/tv/tv.c
+ drivers/vga-hdmi/vga-hdmi.c drivers/vga-hdmi/vga_part.c drivers/vga-hdmi/part_hdmi.c
  drivers/tv-software/tv-software.c drivers/st7789/st7789.c drivers/st7789/st7789.pio'''.split()
 SDK = '''
 function(pico_sdk_init)
@@ -166,8 +167,9 @@ else()
 endif()
 ch_launcher_embed_resident(install_test install_resident)
 foreach(profile m1p2 m2p2 z0p2 PCp2)
-    foreach(video HDMI VGA TV TV-SOFT TFT-ST7789 TFT-ILI9341)
-        if(profile STREQUAL "PCp2" AND NOT video STREQUAL "HDMI")
+    foreach(video HDMI VGA VGA-HDMI TV TV-SOFT TFT-ST7789 TFT-ILI9341)
+        if((profile STREQUAL "PCp2" AND NOT video STREQUAL "HDMI") OR
+           (profile STREQUAL "z0p2" AND video STREQUAL "VGA-HDMI"))
             continue()
         endif()
         foreach(hid ON OFF)
@@ -218,6 +220,12 @@ foreach(profile m1p2 m2p2 z0p2 PCp2)
             elseif(video STREQUAL "VGA")
                 set(vdef VGA)
                 set(vsrc vga-nextgen/vga.c)
+            elseif(video STREQUAL "VGA-HDMI")
+                set(vdef VGA)
+                set(vsrc vga-hdmi/part_hdmi.c)
+                if(NOT "HDMI" IN_LIST def OR NOT src MATCHES "/vga-hdmi/vga_part.c")
+                    message(FATAL_ERROR "VGA-HDMI needs both drivers")
+                endif()
             elseif(video STREQUAL "HDMI")
                 set(vdef HDMI)
                 set(vsrc hdmi/hdmi.c)
@@ -273,6 +281,7 @@ def main():
             ('PCp2-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DPICO_PC=ON', '-DHID=ON']),
             ('m2p2-uf2-launcher-TV-SOFT-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DSOFTTV=ON']),
             ('m2p2-uf2-launcher-TV-HID', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=ON', '-DHID=ON', '-DHDMI=OFF', '-DTV=ON']),
+            ('m1p2-uf2-launcher-VGA-HDMI', ['-DPICO_PLATFORM=rp2350-arm-s', '-DM2=OFF', '-DVGA_HDMI=ON']),
             ('m2p2-uf2-launcher-HDMI', []),  # Actual standalone defaults in current CMake.
             ('m2p1-uf2-launcher-HDMI', ['-DPICO_PLATFORM=rp2040']),
             ('m1p1-uf2-launcher-VGA', ['-DPICO_PLATFORM=rp2040', '-DM2=OFF', '-DHDMI=OFF', '-DHID=OFF']),
@@ -280,7 +289,7 @@ def main():
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
                       f'-DEXPECTED_NAME={name}', *args)
-    print('CMake configure-only tests passed (38 resident combinations, eight Common consumers, ten standalone configurations, five rejection cases and INSTALLABLE chain).')
+    print('CMake configure-only tests passed (44 resident combinations, eight Common consumers, eleven standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 
 if __name__ == '__main__':

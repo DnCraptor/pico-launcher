@@ -93,6 +93,10 @@ ch_browser_result_t ch_browser_run_ex(const ch_browser_callbacks_t *callbacks,
                                       const ch_browser_options_t *options);
 ch_browser_result_t ch_browser_run(const ch_browser_callbacks_t *callbacks);
 
+/* Yes/No box over the browser, for its callbacks: Enter / Y / START / A
+ * or Esc / N / SELECT / B. */
+bool ch_browser_confirm(const char *title, const char *line1, const char *line2);
+
 #ifdef __cplusplus
 }
 #endif

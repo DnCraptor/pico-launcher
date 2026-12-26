@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "resident_bundle.h"
+#include "resident_high.h"
 
 /* Phase 1 of installation. No boot-sector or ZERO_BLOCK writes. The caller
  * must positively establish the current boot owner before authorizing writes.
@@ -42,7 +43,8 @@ typedef enum ch_install_result {
     CH_INSTALL_INVALID,         /* invalid geometry, layout, image, or owner */
     CH_INSTALL_IO_ERROR,        /* staging/archive write failure; low boot unchanged */
     CH_INSTALL_ACTIVATED,       /* low hook verified; reboot required, NOT reclaimable */
-    CH_INSTALL_BOOT_ERROR       /* sector zero write attempted, recovery required */
+    CH_INSTALL_BOOT_ERROR,      /* sector zero write attempted, recovery required */
+    CH_INSTALL_OCCUPIED         /* high flash holds someone else's data; no writes */
 } ch_install_result_t;
 
 typedef struct ch_install_request {
@@ -52,6 +54,8 @@ typedef struct ch_install_request {
     uint32_t image_end;         /* complete low load image end incl. SDK metadata */
     uint32_t app_reset;         /* expected original Thumb reset of this app */
     uint32_t profile, video, flags; /* resolved build profile; not read from bundle */
+    bool overwrite_unknown;     /* the user agreed to lose unidentified high data;
+                                   Murmulator OS is never overwritten */
 } ch_install_request_t;
 
 /* read returns an XIP mapping (or equivalent read-only host mapping). Mappings
@@ -181,6 +185,12 @@ static inline ch_install_result_t ch_install_stage(const ch_install_request_t *r
         if (!physical || !logical || memcmp(physical, logical, CH_BUNDLE_SECTOR_SIZE))
             return CH_INSTALL_INVALID;
     }
+
+    /* A direct boot says nothing about the high flash: an OS or data may be
+     * there. Only an empty area or our own Resident is ours to write. */
+    const ch_high_kind_t kind = ch_high_identify(io->read, io->context);
+    if (kind == CH_HIGH_MOS || (kind == CH_HIGH_UNKNOWN && !r->overwrite_unknown))
+        return CH_INSTALL_OCCUPIED;
 
     /* Word alignment for the SDK programming source. Only 256 bytes of
      * scratch SRAM; never pass a pointer into the XIP bundle to flash_program. */
