@@ -8,6 +8,9 @@
 #else
 #include "pio_spi.h"
 #endif
+#ifdef SDCARD_V34_PIN_SCK
+#include "pio_spi.h"
+#endif
 #include "hardware/gpio.h"
 //#include "hardware/gpio_ex.h"
 
@@ -66,6 +69,50 @@ pio_spi_inst_t pio_spi = {
 };
 #endif
 
+#ifdef SDCARD_V34_PIN_SCK
+/* Pico Computer 3.  Before version 3.4 the card is on SPI1 (SDCARD_PIN_*).
+ * From 3.4 on it is wired for its 4-bit mode: CLK GP28, CMD GP29, D0..D3
+ * GP30..33.  No hardware SPI has these pins, so PIO2 makes the SPI mode there:
+ * MOSI is CMD, MISO is D0 and CS is D3 (GP33 on both). */
+static pio_spi_inst_t v34_spi = { .pio = pio2 };
+static uint v34_offset;
+static bool v34; /* this board is a 3.4 */
+
+/* A 10k pull-up of the board on the pin (PC3PulledUp() of PicoMite): driven
+ * low, then released with the pad's pull-down on and the input off (with the
+ * input on, RP2350-E9 can hold a free pin high), read right after the input
+ * is turned on again.  Left with the pull-down, as after a reset. */
+static bool board_pull_up(uint gp)
+{
+    gpio_init(gp);
+    gpio_set_pulls(gp, false, true);
+    gpio_set_input_enabled(gp, false);
+    gpio_set_dir(gp, GPIO_OUT);
+    busy_wait_us(10);
+    gpio_set_dir(gp, GPIO_IN);
+    busy_wait_us(50);
+    gpio_set_input_enabled(gp, true);
+    busy_wait_at_least_cycles(16);
+    const bool up = gpio_get(gp);
+    gpio_set_function(gp, GPIO_FUNC_NULL);
+    return up;
+}
+
+/* Version 3.4 pulls up D0 and D1; before it these pins are SCK and MOSI, with
+ * nothing on them.  Once, before the pins are used. */
+static void v34_find(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    v34 = board_pull_up(SDCARD_V34_PIN_MISO) && board_pull_up(SDCARD_V34_PIN_MISO + 1);
+    if (v34) {
+        v34_spi.sm = pio_claim_unused_sm(v34_spi.pio, true);
+        v34_offset = pio_add_program(v34_spi.pio, &spi_cpha0_program);
+    }
+}
+#endif
+
 static inline uint32_t _millis(void)
 {
 	return to_ms_since_boot(get_absolute_time());
@@ -91,27 +138,31 @@ static inline void cs_deselect(uint cs_pin) {
  * is set again after every clk_sys change (sdcard_reclock) */
 static uint32_t sd_baudrate = CLK_SLOW;
 
+void sdcard_reclock(void)
+{
+#ifdef SDCARD_V34_PIN_SCK
+    if (v34) { /* 4 PIO cycles a bit */
+        const uint32_t hz = 4u * sd_baudrate;
+        pio_sm_set_clkdiv_int_frac(v34_spi.pio, v34_spi.sm,
+                                   (uint16_t)((clock_get_hz(clk_sys) + hz - 1u) / hz), 0);
+        return;
+    }
+#endif
+#ifndef SDCARD_PIO
+    spi_set_baudrate(SDCARD_SPI_BUS, sd_baudrate);
+#endif
+}
+
 static void FCLK_SLOW(void)
 {
     sd_baudrate = CLK_SLOW;
-#ifndef SDCARD_PIO
-    spi_set_baudrate(SDCARD_SPI_BUS, CLK_SLOW);
-#endif
+    sdcard_reclock();
 }
 
 static void FCLK_FAST(void)
 {
     sd_baudrate = CLK_FAST;
-#ifndef SDCARD_PIO
-    spi_set_baudrate(SDCARD_SPI_BUS, CLK_FAST);
-#endif
-}
-
-void sdcard_reclock(void)
-{
-#ifndef SDCARD_PIO
-    spi_set_baudrate(SDCARD_SPI_BUS, sd_baudrate);
-#endif
+    sdcard_reclock();
 }
 
 static void CS_HIGH(void)
@@ -128,6 +179,20 @@ static void CS_LOW(void)
 static
 void init_spi(void)
 {
+#ifdef SDCARD_V34_PIN_SCK
+	v34_find();
+	if (v34) {
+		gpio_init(SDCARD_PIN_SPI0_CS);
+		gpio_set_dir(SDCARD_PIN_SPI0_CS, GPIO_OUT);
+		CS_HIGH();
+		gpio_pull_up(SDCARD_V34_PIN_MISO);
+		pio_sm_set_enabled(v34_spi.pio, v34_spi.sm, false);
+		pio_spi_init(v34_spi.pio, v34_spi.sm, v34_offset, 8, 1.0f, 0, 0,
+			SDCARD_V34_PIN_SCK, SDCARD_V34_PIN_MOSI, SDCARD_V34_PIN_MISO);
+		sdcard_reclock();
+		return;
+	}
+#endif
 	/* GPIO pin configuration */
 	/* pull up of MISO is MUST (10Kohm external pull up is recommended) */
 	/* Set drive strength and slew rate if needed to meet wire condition */
@@ -197,6 +262,12 @@ BYTE xchg_spi (
 )
 {
 	uint8_t *buff = (uint8_t *) &dat;
+#ifdef SDCARD_V34_PIN_SCK
+	if (v34) {
+		pio_spi_write8_read8_blocking(&v34_spi, buff, buff, 1);
+		return dat;
+	}
+#endif
 #ifndef SDCARD_PIO
 	spi_write_read_blocking(SDCARD_SPI_BUS, buff, buff, 1);
 #else
@@ -214,6 +285,12 @@ void rcvr_spi_multi (
 )
 {
 	uint8_t *b = (uint8_t *) buff;
+#ifdef SDCARD_V34_PIN_SCK
+	if (v34) {
+		pio_spi_repeat8_read8_blocking(&v34_spi, 0xff, b, btr);
+		return;
+	}
+#endif
 #ifndef SDCARD_PIO
 	spi_read_blocking(SDCARD_SPI_BUS, 0xff, b, btr);
 #else
@@ -485,6 +562,12 @@ void xmit_spi_multi (
 )
 {
 	const uint8_t *b = (const uint8_t *) buff;
+#ifdef SDCARD_V34_PIN_SCK
+	if (v34) {
+		pio_spi_write8_blocking(&v34_spi, b, btx);
+		return;
+	}
+#endif
 #ifndef SDCARD_PIO
 	spi_write_blocking(SDCARD_SPI_BUS, b, btx);
 #else

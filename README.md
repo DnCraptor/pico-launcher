@@ -61,7 +61,7 @@ Start, Up, Down, Left, Right; P1 bits 7..4 = SNES A, X, L, R). SEGA: B is
 `DPAD_RT` / `DPAD_LT`. Wii Classic: b `DPAD_A`, y `DPAD_B`, a `DPAD_Y`,
 x `DPAD_X`, L/ZL and R/ZR the shoulders, +/- Start/Select, the left stick the
 directions too. Only on profiles whose NES CLK/LATCH pins are an I2C pair
-(m1, m2, z0; not PICO_PC); `-DCH_NO_I2C_JOY` leaves it out. The joystick has to
+(m1, m2, z0, PC3; not PICO_PC); `-DCH_NO_I2C_JOY` leaves it out. The joystick has to
 be connected before power-on. Host test of the decoders:
 
 ```sh

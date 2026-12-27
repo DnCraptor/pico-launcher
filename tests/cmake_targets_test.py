@@ -112,7 +112,7 @@ endif()
 if(BAD_HID)
     ch_launcher_add_resident(bad PROFILE m2p2 VIDEO VGA HID wrong)
 endif()
-foreach(profile m1p2 m2p2 z0p2 PCp2)
+foreach(profile m1p2 m2p2 z0p2 PCp2 PC3p2)
     foreach(hid ON OFF)
         set(common "c_${profile}_${hid}")
         ch_launcher_add_common(${common} PROFILE ${profile} HID ${hid})
@@ -166,9 +166,9 @@ else()
     endforeach()
 endif()
 ch_launcher_embed_resident(install_test install_resident)
-foreach(profile m1p2 m2p2 z0p2 PCp2)
+foreach(profile m1p2 m2p2 z0p2 PCp2 PC3p2)
     foreach(video HDMI VGA VGA-HDMI TV TV-SOFT TFT-ST7789 TFT-ILI9341)
-        if((profile STREQUAL "PCp2" AND NOT video STREQUAL "HDMI") OR
+        if((profile MATCHES "^PC3?p2$" AND NOT video STREQUAL "HDMI") OR
            (profile STREQUAL "z0p2" AND video STREQUAL "VGA-HDMI"))
             continue()
         endif()
@@ -289,7 +289,7 @@ def main():
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
                       f'-DEXPECTED_NAME={name}', *args)
-    print('CMake configure-only tests passed (44 resident combinations, eight Common consumers, eleven standalone configurations, five rejection cases and INSTALLABLE chain).')
+    print('CMake configure-only tests passed (46 resident combinations, ten Common consumers, eleven standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 
 if __name__ == '__main__':

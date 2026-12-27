@@ -131,7 +131,7 @@ sh tests/browser_registration_test.sh
 ```
 
 Common accepts RP2040 (`m1p1`, `m2p1`, `PCp1`) and RP2350 ARM
-(`m1p2`, `m2p2`, `z0p2`, `PCp2`). The P1 I/O maps match the
+(`m1p2`, `m2p2`, `z0p2`, `PCp2`, `PC3p2`). The P1 I/O maps match the
 corresponding P2 maps; the file association keeps the actual profile name.
 RP2040 Common does not include the RP2350 Resident boot or installation
 code. RP2040 Resident, its installer and UF2 writer are separate work.

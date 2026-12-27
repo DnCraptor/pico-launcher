@@ -87,6 +87,7 @@ PINS = {
     'm2': (6, 7, 4, 5, 2, 3, 20, 26, 21),
     'PC': (6, 7, 4, 22, 0, 1, 5, 20, 9),
     'z0': (30, 31, 40, 43, 2, 3, 4, 7, 5),
+    'PC3': (30, 31, 28, 33, 2, 3, 4, 6, 5),
 }
 PIN_NAMES = ('SDCARD_PIN_SPI0_SCK', 'SDCARD_PIN_SPI0_MOSI', 'SDCARD_PIN_SPI0_MISO',
              'SDCARD_PIN_SPI0_CS', 'KBD_CLOCK_PIN', 'KBD_DATA_PIN',
@@ -105,7 +106,7 @@ def main():
             p.touch()
 
         def configure(platform, profile, hid, error=None):
-            pins = ';'.join(f'{k}={v}' for k, v in zip(PIN_NAMES, PINS[profile[:2]]))
+            pins = ';'.join(f'{k}={v}' for k, v in zip(PIN_NAMES, PINS[profile[:-2]]))
             result = subprocess.run(['cmake', '-S', str(base), '-B',
                 str(base / f'{platform}-{profile}-{hid}'), f'-DPICO_PLATFORM={platform}',
                 f'-DPROFILE={profile}', f'-DHID={hid}', f'-DEXPECT_PINS={pins}'],
@@ -117,14 +118,14 @@ def main():
                 assert result.returncode == 0, output
 
         for platform, profiles in (('rp2040', ('m1p1', 'm2p1', 'PCp1')),
-                                   ('rp2350-arm-s', ('m1p2', 'm2p2', 'PCp2', 'z0p2'))):
+                                   ('rp2350-arm-s', ('m1p2', 'm2p2', 'PCp2', 'PC3p2', 'z0p2'))):
             for profile in profiles:
                 for hid in ('ON', 'OFF'):
                     configure(platform, profile, hid)
         configure('rp2040', 'z0p2', 'ON', 'requires a P1 profile')
         configure('rp2350-arm-s', 'm1p1', 'OFF', 'requires a P2 profile')
         configure('rp2350-riscv', 'm2p2', 'ON', 'requires RP2040 or RP2350 ARM secure')
-    print('Common platforms: 14 valid and 3 rejected configurations passed.')
+    print('Common platforms: 16 valid and 3 rejected configurations passed.')
 
 
 if __name__ == '__main__':

@@ -13,8 +13,10 @@ SECTOR = 4096
 MAGIC = 0x49424843  # CHBI
 INSTALLABLE = 1  # header word 14, formerly reserved zero
 HEADER = struct.Struct('<16I')
-PROFILES = {'m1p2': 1, 'm2p2': 2, 'z0p2': 3, 'PCp2': 4, 'm1p1': 5, 'm2p1': 6, 'PCp1': 7}
+PROFILES = {'m1p2': 1, 'm2p2': 2, 'z0p2': 3, 'PCp2': 4, 'm1p1': 5, 'm2p1': 6, 'PCp1': 7,
+            'PC3p2': 8}
 P1 = {'m1p1', 'm2p1', 'PCp1'}
+HDMI_ONLY = {'PCp2', 'PCp1', 'PC3p2'}
 P1_IDS = {PROFILES[p] for p in P1}
 BOOT2 = 256
 P1_RESET = HIGH + 0x201  # ch_p1_reset, fixed by the resident linker script
@@ -218,7 +220,7 @@ def validate_installable_resident(data, high, boot):
 def pack(data, profile, video, hid, flash_kib, installable=False):
     if profile not in PROFILES or video not in VIDEOS or hid not in (0, 1):
         raise ValueError('invalid hardware profile')
-    if profile in ('PCp2', 'PCp1') and video != 'HDMI':
+    if profile in HDMI_ONLY and video != 'HDMI':
         raise ValueError(f'{profile} requires HDMI')
     if profile == 'z0p2' and video == 'VGA-HDMI':
         raise ValueError('z0p2 has no VGA')
@@ -254,7 +256,7 @@ def parse_bundle(bundle):
             boot_off != align(HEADER.size + high_size, 4) or
             len(bundle) != align(boot_off + boot_size) or
             f[10] not in PROFILES.values() or f[11] not in VIDEOS.values() or
-            (f[10] in (PROFILES['PCp2'], PROFILES['PCp1']) and f[11] != VIDEOS['HDMI']) or
+            (f[10] in {PROFILES[p] for p in HDMI_ONLY} and f[11] != VIDEOS['HDMI']) or
             (f[10] == PROFILES['z0p2'] and f[11] == VIDEOS['VGA-HDMI']) or
             ((f[10] in P1_IDS) != (boot_size == 8 + BOOT2)) or
             f[12] not in (0, 1) or f[13] not in (1024, 2048, 4096, 8192, 16384)):

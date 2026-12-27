@@ -1,5 +1,6 @@
 # Unreleased
 
+- Pico Computer 3 (`PC3p2`, HDMI): profile for the emulators; the SD card wiring is found at start (SPI1 before version 3.4, GP28..30 through PIO2 from it)
 - The top flash is identified before the Resident is copied there: Murmulator OS / MOS2 is never overwritten, unknown data only with the user's consent (`CH_INSTALL_OCCUPIED`)
 - Installation on demand for the emulators: the Resident stays in the low image, is copied to the top only to flash another firmware, and flashes it (`CH_HANDOFF_INSTALL`)
 - VGA-HDMI Resident: both drivers, the output is found at power-on

@@ -19,7 +19,8 @@
 #define CH_BUNDLE_INSTALLABLE 1u /* word 14, formerly reserved zero */
 
 enum { CH_BUNDLE_M1P2 = 1, CH_BUNDLE_M2P2, CH_BUNDLE_Z0P2, CH_BUNDLE_PCP2,
-       CH_BUNDLE_M1P1, CH_BUNDLE_M2P1, CH_BUNDLE_PCP1 };
+       CH_BUNDLE_M1P1, CH_BUNDLE_M2P1, CH_BUNDLE_PCP1,
+       CH_BUNDLE_PC3P2 };
 /* RP2040 (P1) boot template: the resident's initial MSP and ch_p1_reset,
  * then its complete 256-byte BOOT2 (CRC included), which vectors into the
  * high resident. Installation writes only that BOOT2 into sector zero. */
@@ -119,8 +120,9 @@ static inline int ch_bundle_validate(const uint8_t *p, size_t available,
         boot_off != ((CH_BUNDLE_HEADER_SIZE + high + 3u) & ~3u) ||
         boot < 8u || boot > CH_BUNDLE_SECTOR_SIZE || boot_off > total ||
         boot > total - boot_off || total != ((boot_off + boot + 4095u) & ~4095u) ||
-        profile < 1u || profile > 7u || video < 1u || video > 7u ||
-        ((profile == CH_BUNDLE_PCP2 || profile == CH_BUNDLE_PCP1) && video != CH_BUNDLE_HDMI) ||
+        profile < 1u || profile > 8u || video < 1u || video > 7u ||
+        ((profile == CH_BUNDLE_PCP2 || profile == CH_BUNDLE_PCP1 || profile == CH_BUNDLE_PC3P2) &&
+         video != CH_BUNDLE_HDMI) ||
         (profile == CH_BUNDLE_Z0P2 && video == CH_BUNDLE_VGA_HDMI) ||
         (ch_bundle_profile_p1(profile) && boot != CH_BUNDLE_P1_BOOT_SIZE) || flags > 1u ||
         kib < 1024u || kib > 16384u || (kib & (kib - 1u))) return 0;

@@ -42,6 +42,37 @@ function(ch_launcher_apply_profile target profile)
 
             HDMI_BASE_PIN=12
         )
+    elseif (pin_profile STREQUAL "PC3p2")
+        # Pico Computer 3 (RP2350B), as OPTION RESET PICO COMPUTER 3 in pico-mm.
+        set(io_pins
+
+            # SDCARD, boards before version 3.4
+            SDCARD_SPI_BUS=spi1
+            SDCARD_PIN_SPI0_SCK=30
+            SDCARD_PIN_SPI0_MOSI=31
+            SDCARD_PIN_SPI0_MISO=28
+            SDCARD_PIN_SPI0_CS=33
+
+            # SDCARD from version 3.4 on (sdcard.c finds it), the same CS
+            SDCARD_V34_PIN_SCK=28
+            SDCARD_V34_PIN_MOSI=29
+            SDCARD_V34_PIN_MISO=30
+
+            # PS2 keyboard
+            KBD_CLOCK_PIN=2
+            KBD_DATA_PIN=3
+
+            # NES Gamepads (DATA2 = DATA + 1)
+            NES_GPIO_CLK=4
+            NES_GPIO_LAT=5
+            NES_GPIO_DATA=6
+
+            DEP_EXT="${profile}"
+        )
+        set(video_pins
+
+            HDMI_BASE_PIN=12
+        )
     elseif (pin_profile STREQUAL "z0p2")
         set(io_pins
             ZERO2=1

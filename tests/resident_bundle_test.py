@@ -119,6 +119,8 @@ def main():
         for n in (0, 32, len(blob)-1):
             rejected(lambda: b.parse_bundle(blob[:n]))
         rejected(lambda: b.pack(elf, 'PCp2', 'VGA', 1, 4096))
+        rejected(lambda: b.pack(elf, 'PC3p2', 'VGA', 1, 4096))
+        assert b.parse_bundle(b.pack(elf, 'PC3p2', 'HDMI', 1, 4096))[10:12] == (8, 1)
         rejected(lambda: b.pack(elf, 'm2p2', 'HDMI', 1, 3072))
         rejected(lambda: b.extract(elf[:60]))
         # CLI + actual application ELF: includes .data LMA before bundle.
