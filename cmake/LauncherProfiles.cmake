@@ -139,6 +139,9 @@ function(ch_launcher_apply_profile target profile)
             # HDMI 8 pins starts from pin:
             HDMI_BASE_PIN=12
 
+            # TV 8 pins starts from pin:
+            TV_BASE_PIN=12
+
             # TFT
             TFT_CS_PIN=12
             TFT_RST_PIN=14
@@ -174,6 +177,9 @@ function(ch_launcher_apply_profile target profile)
 
             # HDMI 8 pins starts from pin:
             HDMI_BASE_PIN=6
+
+            # TV 8 pins starts from pin:
+            TV_BASE_PIN=6
 
             # TFT
             TFT_CS_PIN=6
