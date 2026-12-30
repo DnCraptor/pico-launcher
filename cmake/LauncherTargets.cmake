@@ -211,7 +211,7 @@ function(ch_launcher_add_resident target)
             -Wno-error=unused-parameter -Wno-error=conversion -Wno-error=format=
             -Wno-error=sign-compare -Wno-error=missing-field-initializers
             -Wno-error=switch -Wno-error=implicit-fallthrough=
-            -Wno-error=stringop-truncation -Wno-error=restrict -w)
+            -Wno-error=stringop-truncation -Wno-error=restrict -Wall)
     endif()
     target_link_options(${target} PRIVATE -Xlinker --print-memory-usage)
     # The built-in LED shows the SD card and flash erase/program work

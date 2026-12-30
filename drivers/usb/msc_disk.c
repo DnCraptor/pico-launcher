@@ -36,7 +36,7 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
     // char tmp[81]; sprintf(tmp, "tud_msc_inquiry_cb: %d", lun); logMsg(tmp);
     switch (lun) {
         case 3: {
-            const char vid[] = "Pico SD-Card";
+            const char vid[] = "Pico SD";
             memcpy(vendor_id, vid, strlen(vid));
         }
         break;

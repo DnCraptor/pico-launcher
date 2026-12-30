@@ -25,10 +25,10 @@ typedef enum {
 } output_format_e;
 
 
-static void graphics_set_flashmode(bool flash_line, bool flash_frame) {
+static inline void graphics_set_flashmode(bool flash_line, bool flash_frame) {
     // dummy
 }
 
-static void graphics_set_bgcolor(uint32_t color888) {
+static inline void graphics_set_bgcolor(uint32_t color888) {
     // dummy
 }

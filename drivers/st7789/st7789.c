@@ -260,7 +260,10 @@ void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
                 }
 
             stop_pixels();
+            break;
         }
+        default:
+            break;
     }
 
     // st7789_lcd_wait_idle(pio, sm);

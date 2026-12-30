@@ -85,10 +85,10 @@ void __time_critical_func() dma_handler_VGA() {
 
     if (screen_line >= N_lines_visible) {
         //заполнение цветом фона
-        if (screen_line == N_lines_visible | screen_line == N_lines_visible + 3) {
+        if ((screen_line == N_lines_visible) | (screen_line == N_lines_visible + 3)) {
             uint32_t* output_buffer_32bit = lines_pattern[2 + (screen_line & 1)];
             output_buffer_32bit += shift_picture / 4;
-            uint32_t p_i = (screen_line & is_flash_line) + (frame_number & is_flash_frame) & 1;
+            uint32_t p_i = ((screen_line & is_flash_line) + (frame_number & is_flash_frame)) & 1;
             uint32_t color32 = bg_color[p_i];
             for (int i = visible_line_size / 2; i--;) {
                 *output_buffer_32bit++ = color32;
@@ -187,8 +187,8 @@ void __time_critical_func() dma_handler_VGA() {
     }
     if (y >= graphics_buffer_height) {
         // заполнение линии цветом фона
-        if (y == graphics_buffer_height | y == graphics_buffer_height + 1 |
-            y == graphics_buffer_height + 2) {
+        if ((y == graphics_buffer_height) | (y == graphics_buffer_height + 1) |
+            (y == graphics_buffer_height + 2)) {
             uint32_t* output_buffer_32bit = *output_buffer;
             uint32_t p_i = ((line_number & is_flash_line) + (frame_number & is_flash_frame)) & 1;
             uint32_t color32 = bg_color[p_i];
@@ -246,7 +246,7 @@ void __time_critical_func() dma_handler_VGA() {
     // if (width < 0) return; // TODO: detect a case
 
     // Индекс палитры в зависимости от настроек чередования строк и кадров
-    uint16_t* current_palette = palette[(y & is_flash_line) + (frame_number & is_flash_frame) & 1];
+    uint16_t* current_palette = palette[((y & is_flash_line) + (frame_number & is_flash_frame)) & 1];
 
     uint8_t* output_buffer_8bit;
     switch (graphics_mode) {
@@ -270,7 +270,7 @@ void __time_critical_func() dma_handler_VGA() {
                 *output_buffer_16bit++ = current_palette[*(input_buffer_8bit + 16000)];
                 *output_buffer_16bit++ = current_palette[*(input_buffer_8bit + 32000)];
                 *output_buffer_16bit++ = current_palette[*(input_buffer_8bit + 48000)];
-                *input_buffer_8bit++;
+                input_buffer_8bit++;
             }
             break;
         default:
@@ -316,7 +316,7 @@ void graphics_set_mode(enum graphics_mode_t mode) {
         case TEXTMODE_DEFAULT:
             //текстовая палитра
             for (int i = 0; i < 16; i++) {
-                txt_palette[i] = txt_palette[i] & 0x3f | palette16_mask >> 8;
+                txt_palette[i] = (txt_palette[i] & 0x3f) | palette16_mask >> 8;
             }
 
             if (!txt_palette_fast) {
@@ -363,11 +363,11 @@ void graphics_set_mode(enum graphics_mode_t mode) {
     }
 
     //корректировка  палитры по маске бит синхры
-    bg_color[0] = bg_color[0] & 0x3f3f3f3f | palette16_mask | palette16_mask << 16;
-    bg_color[1] = bg_color[1] & 0x3f3f3f3f | palette16_mask | palette16_mask << 16;
+    bg_color[0] = (bg_color[0] & 0x3f3f3f3f) | palette16_mask | palette16_mask << 16;
+    bg_color[1] = (bg_color[1] & 0x3f3f3f3f) | palette16_mask | palette16_mask << 16;
     for (int i = 0; i < 256; i++) {
-        palette[0][i] = palette[0][i] & 0x3f3f | palette16_mask;
-        palette[1][i] = palette[1][i] & 0x3f3f | palette16_mask;
+        palette[0][i] = (palette[0][i] & 0x3f3f) | palette16_mask;
+        palette[1][i] = (palette[1][i] & 0x3f3f) | palette16_mask;
     }
 
     //инициализация шаблонов строк и синхросигнала
@@ -441,10 +441,10 @@ void graphics_set_bgcolor(const uint32_t color888) {
 
     const uint8_t c_hi = conv0[r] << 4 | conv0[g] << 2 | conv0[b];
     const uint8_t c_lo = conv1[r] << 4 | conv1[g] << 2 | conv1[b];
-    bg_color[0] = ((c_hi << 8 | c_lo) & 0x3f3f | palette16_mask) << 16 |
-                  ((c_hi << 8 | c_lo) & 0x3f3f | palette16_mask);
-    bg_color[1] = ((c_lo << 8 | c_hi) & 0x3f3f | palette16_mask) << 16 |
-                  ((c_lo << 8 | c_hi) & 0x3f3f | palette16_mask);
+    bg_color[0] = (((c_hi << 8 | c_lo) & 0x3f3f) | palette16_mask) << 16 |
+                  (((c_hi << 8 | c_lo) & 0x3f3f) | palette16_mask);
+    bg_color[1] = (((c_lo << 8 | c_hi) & 0x3f3f) | palette16_mask) << 16 |
+                  (((c_lo << 8 | c_hi) & 0x3f3f) | palette16_mask);
 }
 
 void graphics_set_palette(const uint8_t i, const uint32_t color888) {
@@ -459,8 +459,8 @@ void graphics_set_palette(const uint8_t i, const uint32_t color888) {
     const uint8_t c_hi = conv0[r] << 4 | conv0[g] << 2 | conv0[b];
     const uint8_t c_lo = conv1[r] << 4 | conv1[g] << 2 | conv1[b];
 
-    palette[0][i] = (c_hi << 8 | c_lo) & 0x3f3f | palette16_mask;
-    palette[1][i] = (c_lo << 8 | c_hi) & 0x3f3f | palette16_mask;
+    palette[0][i] = ((c_hi << 8 | c_lo) & 0x3f3f) | palette16_mask;
+    palette[1][i] = ((c_lo << 8 | c_hi) & 0x3f3f) | palette16_mask;
 }
 
 void graphics_init() {
@@ -488,7 +488,7 @@ void graphics_init() {
 
         const uint8_t c = r << 4 | g << 2 | b;
 
-        txt_palette[i] = c & 0x3f | 0xc0;
+        txt_palette[i] = (c & 0x3f) | 0xc0;
     }
     //инициализация PIO
     //загрузка программы в один из PIO

@@ -177,7 +177,7 @@ void graphics_set_modeTV(tv_out_mode_t mode) {
     }
 
 
-    double color_freq;
+    double color_freq = 3.579545 * 1e6;
     switch (tv_out_mode.c_freq) {
         case _3579545: color_freq = 3.579545 * 1e6;
             break;
@@ -243,7 +243,7 @@ void graphics_set_palette(uint8_t i, uint32_t color888) {
     const int cycle_size = 4;
     int8_t Y8 = ((int)(Y * video_mode.LVL_Y_MAX)) + base8;
 
-    uint32_t cd0_32, cd1_32;
+    uint32_t cd0_32 = 0, cd1_32 = 0;
     int8_t* cd0 = (int8_t*)&cd0_32;
     int8_t* cd1 = (int8_t*)&cd1_32;
 
@@ -904,7 +904,6 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
 
                 //if (active_out==g_TV_OUT_PAL) out_buf8+=33;
 
-                uint ibuf = 0;
                 // int next_ibuf=0;
                 int next_ibuf = 0x100;
 
@@ -1051,6 +1050,8 @@ static bool __time_critical_func(video_timer_callbackTV)(repeating_timer_t* rt) 
                             }
                         }
                         break;
+                        default:
+                        break;
                     }
             }
         }
@@ -1093,7 +1094,6 @@ void graphics_init() {
 
     uint offs_prg0 = 0;
     offs_prg0 = pio_add_program(PIO_VIDEO, &program_pio_TV);
-    uint16_t* conv_color16 = (uint16_t *)conv_color;
 
     pio_sm_config c_c = pio_get_default_sm_config();
 

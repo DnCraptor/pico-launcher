@@ -40,7 +40,7 @@ static const uint8_t textmode_palette[16] = {
 };
 
 
-static void graphics_set_flashmode(bool flash_line, bool flash_frame) {
+static inline void graphics_set_flashmode(bool flash_line, bool flash_frame) {
     // dummy
 }
 

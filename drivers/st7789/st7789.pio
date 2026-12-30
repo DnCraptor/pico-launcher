@@ -43,7 +43,8 @@ static inline void st7789_lcd_program_init(PIO pio, uint sm, uint offset, uint d
 static inline void st7789_lcd_put(PIO pio, uint sm, uint8_t x) {
     while (pio_sm_is_tx_fifo_full(pio, sm))
         ;
-    *(volatile uint8_t*)&pio->txf[sm] = x;
+    volatile uint8_t *fifo = (volatile uint8_t*)&pio->txf[sm];
+    *fifo = x;
 }
 
 static inline void st7789_set_pixel_mode(PIO pio, uint sm, bool pixel_mode) {
@@ -56,7 +57,8 @@ static inline void st7789_set_pixel_mode(PIO pio, uint sm, bool pixel_mode) {
 static inline void st7789_lcd_put_pixel(PIO pio, uint sm, uint16_t x) {
     while (pio_sm_is_tx_fifo_full(pio, sm))
         ;
-    *(volatile uint16_t*)&pio->txf[sm] = x;
+    volatile uint16_t *fifo = (volatile uint16_t*)&pio->txf[sm];
+    *fifo = x;
 }
 
 // SM is done when it stalls on an empty FIFO

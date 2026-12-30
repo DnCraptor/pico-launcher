@@ -299,7 +299,7 @@ static void __not_in_flash_func(translate_report)(
     handleDown(0);
     uint8_t new_modifiers = report->modifier & ~(prev_report->modifier);
     uint8_t old_modifiers = prev_report->modifier & ~(report->modifier);
-    for (int i = 0; i < sizeof(mod2key) / sizeof(mod2key[0]); ++i) {
+    for (size_t i = 0; i < sizeof(mod2key) / sizeof(mod2key[0]); ++i) {
         const mod2key_t& m = mod2key[i];
         if (old_modifiers & m.mod) {
             handleUp(m.scancode);

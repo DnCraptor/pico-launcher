@@ -78,6 +78,56 @@ SECTIONS {
 }
 '''
 
+# The CMake path embeds INSTALLABLE residents only: the early reset, the high
+# vector tables and the application's SDK boot metadata have to be present.
+INSTALLABLE_RESIDENT_ASM = RESIDENT_ASM.replace('reset: bx lr\n', '''.global ch_resident_reset_stub, ch_resident_installable
+.thumb_func
+ch_resident_reset_stub:
+.thumb_func
+ch_resident_installable:
+.thumb_func
+reset: bx lr
+.balign 512
+.global __vectors
+__vectors:
+.word 0x20082000
+.word reset
+.balign 512
+.global ch_resident_irq_vectors
+ch_resident_irq_vectors:
+.word 0x20082000
+.word reset
+.global __StackTop
+.set __StackTop, 0x20082000
+''')
+INSTALLABLE_APP_ASM = '''.syntax unified
+.thumb
+.section .text,"ax",%progbits
+.global __vectors
+__vectors:
+.word 0x20082000
+.word _reset_handler
+.global embedded_block
+embedded_block:
+.word 0xffffded3, 0x10210142, 0x000001ff
+.word embedded_end_block - embedded_block
+.word 0xab123579
+.global start, _reset_handler
+.thumb_func
+_reset_handler:
+.thumb_func
+start: bx lr
+.section .data,"aw",%progbits
+.word 0x5678
+.section .end_block,"a",%progbits
+.global embedded_end_block
+embedded_end_block:
+.word 0xffffded3, 0x000001fe, 0x000001ff
+.word embedded_block - embedded_end_block
+.word 0xab123579
+'''
+INSTALLABLE_APP_LD = APP_LD.replace('LONG(0x4321)', 'KEEP(*(.end_block)) __flash_binary_end = .;')
+
 
 def run(*args, cwd=None, ok=True):
     p = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -149,15 +199,17 @@ def main():
             raise SystemExit('test needs CMake')
         project = p / 'parent with spaces'
         project.mkdir()
-        for name in ('resident.S', 'resident.ld', 'app.S', 'app.ld'):
-            shutil.copy(p/name, project/name)
+        for name, contents in [('resident.S', INSTALLABLE_RESIDENT_ASM), ('resident.ld', RESIDENT_LD),
+                               ('app.S', INSTALLABLE_APP_ASM), ('app.ld', INSTALLABLE_APP_LD)]:
+            (project/name).write_text(contents)
         (project/'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.22)
 project(bundle_test ASM)
 include("{(ROOT/'cmake/LauncherTargets.cmake').as_posix()}")
 add_executable(resident resident.S)
 target_link_options(resident PRIVATE -nostdlib -fuse-ld=lld "LINKER:-T,${{CMAKE_CURRENT_SOURCE_DIR}}/resident.ld")
 set_target_properties(resident PROPERTIES CH_LAUNCHER_RESIDENT TRUE CH_LAUNCHER_PROFILE m2p2
-    CH_LAUNCHER_VIDEO HDMI CH_LAUNCHER_HID ON CH_LAUNCHER_FLASH_KIB 4096)
+    CH_LAUNCHER_VIDEO HDMI CH_LAUNCHER_HID ON CH_LAUNCHER_FLASH_KIB 4096
+    CH_LAUNCHER_INSTALLABLE TRUE)
 add_executable(app app.S)
 target_link_options(app PRIVATE -nostdlib -fuse-ld=lld "LINKER:-T,${{CMAKE_CURRENT_SOURCE_DIR}}/app.ld")
 ch_launcher_embed_resident(app resident)
@@ -167,10 +219,11 @@ ch_launcher_embed_resident(app resident)
             '-DCMAKE_ASM_FLAGS=--target=arm-none-eabi -mcpu=cortex-m33 -mthumb')
         run(cmake, '--build', str(project/'build'), '--target', 'app')
         path = project/'build/ch_launcher/app/bundle/resident.bundle'
-        assert path.read_bytes() == blob
+        blob = path.read_bytes()
+        assert b.parse_bundle(blob)[14] == b.INSTALLABLE
         app = project/'build/app'
         assert b.verify(app.read_bytes(), blob) == (start, stop)
-        (project/'resident.S').write_text(RESIDENT_ASM.replace('0x11223344','0x11223345'))
+        (project/'resident.S').write_text(INSTALLABLE_RESIDENT_ASM.replace('0x11223344','0x11223345'))
         run(cmake, '--build', str(project/'build'), '--target', 'app')
         new_blob = path.read_bytes()
         assert new_blob != blob

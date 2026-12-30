@@ -150,7 +150,7 @@ void graphics_set_palette(uint8_t i, uint32_t color888) {
     uint16_t palette16_mask = 0xc0 << 8 | 0xc0;
 
     uint16_t* conv_color16 = (uint16_t *)conv_color;
-    conv_color16[i] = (c_hi << 8 | c_lo) & 0x3f3f | palette16_mask;
+    conv_color16[i] = ((c_hi << 8 | c_lo) & 0x3f3f) | palette16_mask;
 }
 
 

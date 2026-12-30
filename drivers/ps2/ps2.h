@@ -40,7 +40,7 @@ struct ps2_struct_group {
 };
 
 
-static struct ps2_struct_group ps2_group1[] =
+static struct ps2_struct_group ps2_group1[] __attribute__((unused)) =
 {
     { 'a', 0x1C, 1, 0x1E },
     { 'b', 0x32, 1, 0x30 },
@@ -129,7 +129,7 @@ static struct ps2_struct_group ps2_group1[] =
     { '/', 0x4A, 1, 0x35 },
 };
 
-static struct ps2_struct_group ps2_group2[] =
+static struct ps2_struct_group ps2_group2[] __attribute__((unused)) =
 {
     { ' ', 0x5B, 0, 0x1F }, // left gui
     { ' ', 0x1D, 0, 0x14 }, // right ctrl

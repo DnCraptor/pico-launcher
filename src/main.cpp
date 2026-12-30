@@ -877,7 +877,7 @@ static ch_browser_result_t browser_run_impl(const ch_browser_callbacks_t *callba
 
                 if (strcmp(file_at_cursor.filename, "..") != 0) {
                     char prompt[161];
-                    snprintf(prompt, sizeof(prompt), "%s '%s'?",
+                    snprintf(prompt, sizeof(prompt), "%s '%.140s'?",
                              file_at_cursor.is_directory ? "Delete directory" : "Delete file",
                              file_at_cursor.filename);
 
@@ -1395,7 +1395,7 @@ int main() {
 #endif
 
         // F12 Boot to USB FIRMWARE UPDATE mode
-        if ((nespad_state & DPAD_START) && !(nespad_state & DPAD_SELECT) || input == 0x58) {
+        if (((nespad_state & DPAD_START) && !(nespad_state & DPAD_SELECT)) || input == 0x58) {
             reset_usb_boot(0, 0);
         }
 
