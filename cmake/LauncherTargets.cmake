@@ -1,6 +1,13 @@
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/LauncherProfiles.cmake")
 
+# A global property: a parent project calls the functions from its own scope.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt" ch_version REGEX "^set\\(LAUNCHER_VERSION [0-9.]+\\)$")
+if (NOT ch_version MATCHES "([0-9.]+)\\)$")
+    message(FATAL_ERROR "No LAUNCHER_VERSION in the launcher's CMakeLists.txt")
+endif()
+set_property(GLOBAL PROPERTY CH_LAUNCHER_VERSION "${CMAKE_MATCH_1}")
+
 # Shared driver sources, compiled once in the consuming executable's CRT.
 # Resident consumes them privately, Common exposes INTERFACE sources.
 function(ch_launcher_target_io target scope root hid out)
@@ -223,7 +230,8 @@ function(ch_launcher_add_resident target)
     configure_file("${root}/memmap.ld.in" "${out}/memmap.ld" @ONLY)
     pico_set_linker_script(${target} "${out}/memmap.ld")
     pico_set_program_name(${target} "RetroPico Launcher")
-    pico_set_program_version(${target} "test")
+    get_property(version GLOBAL PROPERTY CH_LAUNCHER_VERSION)
+    pico_set_program_version(${target} "v${version}")
     pico_enable_stdio_uart(${target} 0)
     pico_enable_stdio_usb(${target} 0)
     set_target_properties(${target} PROPERTIES

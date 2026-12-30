@@ -4,12 +4,14 @@
 No hardware SDK/toolchain or firmware compilation is simulated. The tests
 exercise target ownership, pin definitions, source selection and scope.
 """
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = re.search(r'^set\(LAUNCHER_VERSION ([0-9.]+)\)$', (ROOT / 'CMakeLists.txt').read_text(), re.M)[1]
 SOURCES = '''boot2/resident_reset_stub.S boot2/resident_high_vectors.S boot2/resident_high_vectors.c
  src/main.cpp src/fallback_video.cpp src/resident_activity_led.c src/resident_services.cpp src/resident_api.cpp src/resident_psram_probe.c
  src/ui/ui_video.c src/ui/ui_input.c src/tools/file_editor.c src/tools/file_viewer.c
@@ -293,7 +295,7 @@ def main():
             ('PCp1-uf2-launcher-HDMI-HID', ['-DPICO_PLATFORM=rp2040', '-DPICO_PC=ON', '-DHID=ON']),
         ]):
             configure(launcher, base / f'standalone-{i}', '-DCMAKE_BUILD_TYPE=Release',
-                      f'-DEXPECTED_NAME={name}', *args)
+                      f'-DEXPECTED_NAME={name}-v{VERSION}', *args)
     print('CMake configure-only tests passed (46 resident combinations, ten Common consumers, eleven standalone configurations, five rejection cases and INSTALLABLE chain).')
 
 

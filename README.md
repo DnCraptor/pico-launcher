@@ -7,7 +7,9 @@ Bootloader firmware flasher / launcher for MURMULATOR devboard
 
 Additionally, you can:
 - Hold F12 or START button while booting to enter firmware update mode.
-- Use F10 or the A button in the launcher to enter SD card-reader mode.
+- Use F10 or the A button in the launcher to enter SD card-reader mode (not in the `-HID` builds).
+- F1 is the help, F3 views and F4 edits a text file, F8 or Del deletes a file or a directory.
+- Ctrl+Alt+Del restarts into the launcher.
 
 # USB gamepads
 
@@ -68,13 +70,45 @@ be connected before power-on. Host test of the decoders:
 cc -std=c11 -Wall -Wextra -Werror tests/i2c_joy_decode_test.c -o /tmp/i2cjoy && /tmp/i2cjoy
 ```
 
+# Builds
+
+One `.uf2` per board, video output and input. Name:
+`<board>-uf2-launcher-<video>[-HID]-v<version>.uf2`
+
+| Board prefix   | Board                                 | Chip           | Video                                                          |
+|----------------|---------------------------------------|----------------|----------------------------------------------------------------|
+| `m1p1`, `m1p2` | Murmulator 1.x                        | RP2040, RP2350 | HDMI, VGA, VGA-HDMI, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341      |
+| `m2p1`, `m2p2` | Murmulator 2.0                        | RP2040, RP2350 | HDMI, VGA, VGA-HDMI, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341      |
+| `PCp1`, `PCp2` | Olimex RP2040-PICO-PC                 | RP2040, RP2350 | HDMI                                                           |
+| `z0p2`         | Waveshare RP2350-PiZero               | RP2350         | HDMI                                                           |
+
+- `VGA-HDMI`: both drivers, the output is found at power-on.
+- `TV`: TV timings, RGB and sync on the video pins; `TV-SOFT`: a composite color
+  signal made in software.
+- `-HID`: USB keyboards and gamepads on the USB port; no USB drive mode.
+  Without it: PS/2 keyboard, and the SD card as a USB drive (F10 / A).
+
 # Compiling
-To compile it yourself:
 
-1. Copy the file ``boot2\exit_from_boot2.S`` from the repository to your Pico SDK at ``pico-sdk\src\rp2_common\boot_stage2\asminclude\boot2_helpers\exit_from_boot2.S``
-2. Build using the "MinSizeRel" build type.
+Pico SDK 2.2.0 through `PICO_SDK_PATH`, the "MinSizeRel" build type. The SDK
+itself needs no changes.
 
-## Olimex RP2040-PICO-PC with Pico 2 (PCp2)
+```sh
+cmake -S . -B build -DPICO_PLATFORM=rp2350 -DM2=ON -DHID=OFF -DCMAKE_BUILD_TYPE=MinSizeRel
+cmake --build build --parallel
+```
+
+- Chip: `-DPICO_PLATFORM=rp2040` or `rp2350` (default).
+- Board: `-DM2=ON` (default) is Murmulator 2.0, `-DM2=OFF` Murmulator 1.x,
+  `-DPICO_PC=ON` Olimex RP2040-PICO-PC, `-DZERO2=ON` Waveshare RP2350-PiZero.
+- Video: HDMI is the default; `-DVGA_HDMI=ON`, `-DTFT=ON` (and `-DILI9341=ON`),
+  or `-DHDMI=OFF` with `-DVGA=ON`, `-DTV=ON` or `-DSOFTTV=ON`.
+- USB: `-DHID=ON` or `OFF` (default).
+
+The result is in `bin/MinSizeRel`. The version is `LAUNCHER_VERSION` in
+`CMakeLists.txt`.
+
+## Olimex RP2040-PICO-PC (PCp1, PCp2)
 
 Configure in a separate build directory:
 
@@ -83,13 +117,12 @@ cmake -S . -B build-PCp2 -DPICO_PC=ON -DHID=ON -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build build-PCp2 --parallel
 ```
 
-The Pico SDK must be available through `PICO_SDK_PATH`.
-Output: `bin/MinSizeRel/PCp2-uf2-launcher-HDMI-HID.uf2`.
-The launcher recognizes `.PCp2` firmware files (case-sensitive), plus `.uf2`/`.UF2`.
+For the RP2040 (`PCp1`) add `-DPICO_PLATFORM=rp2040`.
+Output: `bin/MinSizeRel/PCp2-uf2-launcher-HDMI-HID-v4.uf2`.
+The launcher recognizes `.uf2` firmware files.
 `PICO_PC` takes precedence over the default `M2` option and cannot be combined with `ZERO2`.
 Only the onboard HDMI/DVI output is supported by this configuration.
-USB HID defaults to ON for a fresh PCp2 build. USB drive mode is unavailable in HID builds.
-For an external PS/2 keyboard and USB drive mode, explicitly configure `-DHID=OFF`.
+For an external PS/2 keyboard and USB drive mode, configure with `-DHID=OFF` (the default).
 
 Pin mapping follows [murmulator-os2](https://github.com/DnCraptor/murmulator-os2/blob/main/CMakeLists.txt):
 
@@ -104,3 +137,12 @@ Pin mapping follows [murmulator-os2](https://github.com/DnCraptor/murmulator-os2
 The existing launcher flash layout is unchanged: code and its saved boot block
 are linked at the end of the 16 MiB XIP window. `FLASH_SIZE` does not relocate
 these regions in the supplied source tree.
+
+# TODO
+
+- [ ] TV and TV-SOFT on Murmulator 2.0 (`m2p1`, `m2p2`): the output was moved
+  from GP6 to GP12 (`cmake/LauncherProfiles.cmake`, `TV_BASE_PIN`), not run on
+  the hardware yet.
+- [ ] Pico Computer 3 (`PC3p2`): a profile for the emulators only
+  (`cmake/LauncherProfiles.cmake`). There is no standalone build, `CMakeLists.txt`
+  has no option for the board; not run on the hardware yet.

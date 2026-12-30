@@ -99,6 +99,7 @@ def main():
         base = Path(tmp)
         launcher = base / 'launcher'
         shutil.copytree(ROOT / 'cmake', launcher / 'cmake')
+        shutil.copy(ROOT / 'CMakeLists.txt', launcher)  # the version
         (base / 'CMakeLists.txt').write_text(PROJECT)
         for source in SOURCES:
             p = launcher / source

@@ -76,9 +76,8 @@ if (NOT FLASH_SIZE)
     set(FLASH_SIZE "${default_flash}")
 endif()
 
-if(NOT LAUNCHER_VERSION)
+# The only place of the version: cmake/LauncherTargets.cmake reads this line.
 set(LAUNCHER_VERSION 4)
-endif ()
 
 # Resolve the legacy standalone options once. The source target builder
 # takes explicit arguments; it does not read or write those options.
@@ -119,6 +118,7 @@ set(BUILD_NAME "${profile}-uf2-${PROJECT_NAME}-${video}")
 if (HID)
     string(APPEND BUILD_NAME "-HID")
 endif()
+string(APPEND BUILD_NAME "-v${LAUNCHER_VERSION}")
 set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin/${CMAKE_BUILD_TYPE}")
 set_target_properties(${PROJECT_NAME} PROPERTIES
     OUTPUT_NAME "${BUILD_NAME}"
