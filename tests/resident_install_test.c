@@ -171,6 +171,15 @@ static void check_occupied(uint32_t size) {
     prepare(&m,size); mos_table(&m);
     assert(ch_high_identify(rd,&m)==CH_HIGH_MOS && ch_install_stage(&r,&io)==CH_INSTALL_OCCUPIED);
 
+    // The OS as a boot owner: the descriptor of a Resident with its signature
+    prepare(&m,size); mos_table(&m);
+    word(high,CH_RESIDENT_MAGIC0); word(high+4,CH_RESIDENT_MAGIC1); word(high+8,2); word(high+12,24);
+    word(high+16,CH_RESIDENT_ABI_ADDRESS+0x200); word(high+20,CH_RESIDENT_ABI_ADDRESS+0x1000);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_LAUNCHER);
+    word(high+CH_HIGH_MOS_OWNER_OFFSET,CH_HIGH_MOS_OWNER_MAGIC);
+    assert(ch_high_identify(rd,&m)==CH_HIGH_MOS && ch_install_stage(&r,&io)==CH_INSTALL_OCCUPIED);
+    assert(!m.writes);
+
     // One foreign byte anywhere: only with consent; beyond the image it stays
     const uint32_t at[]={0,SPAN+5,CH_BUNDLE_HIGH_MAX-1};
     for (unsigned i=0;i<3;++i) {

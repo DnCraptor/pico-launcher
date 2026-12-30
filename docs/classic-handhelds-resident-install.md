@@ -31,7 +31,7 @@ A direct boot says who runs now, not whose data lies in the top 260 KiB.
 | --- | --- | --- |
 | `CH_HIGH_EMPTY` | all erased (a ZERO_BLOCK with an archive marker is a leftover) | allowed |
 | `CH_HIGH_LAUNCHER` | Resident ABI descriptor at 0x10FC0000 | only its differing sectors are written |
-| `CH_HIGH_MOS` | API table of Murmulator OS / MOS2 at 0x10FFF000 (32 Thumb pointers) | `CH_INSTALL_OCCUPIED`, always |
+| `CH_HIGH_MOS` | API table of Murmulator OS / MOS2 at 0x10FFF000 (32 Thumb pointers), also under a Resident ABI descriptor with the signature `MOSL` at +0xC0 (Murmulator OS 0.3.7+ as a boot owner) | `CH_INSTALL_OCCUPIED`, always |
 | `CH_HIGH_UNKNOWN` | anything else | `CH_INSTALL_OCCUPIED`, unless `overwrite_unknown` (the user agreed) |
 
 For the active-resident branch, verify the P2 boot descriptor and the current

@@ -25,6 +25,10 @@ typedef enum ch_high_kind {
 /* The API table of both Murmulator OS generations is linked to 0x10FFF000
  * and begins with functions of FreeRTOS and stdio: Thumb pointers. */
 #define CH_HIGH_MOS_ENTRIES 32u
+/* Murmulator OS 0.3.7+ is a boot owner too: it keeps the descriptor of a
+ * Resident here for the firmwares, and its own signature behind it. */
+#define CH_HIGH_MOS_OWNER_OFFSET 0xC0u
+#define CH_HIGH_MOS_OWNER_MAGIC 0x4C534F4Du /* MOSL */
 
 typedef const uint8_t *(*ch_high_read_t)(void *context, uint32_t offset, size_t size);
 
@@ -65,8 +69,11 @@ static inline ch_high_kind_t ch_high_identify(ch_high_read_t read, void *context
     const uint8_t *p = read ? read(context, CH_HIGH_OFFSET, CH_HIGH_SECTOR) : NULL;
     if (!p) return CH_HIGH_UNKNOWN;
     /* First: a Resident copied over an OS leaves the OS table behind. Its
-     * update touches only its own sectors. */
-    if (ch_high_is_launcher(p)) return CH_HIGH_LAUNCHER;
+     * update touches only its own sectors. A descriptor written by the OS
+     * itself is not a Resident. */
+    if (ch_high_is_launcher(p) &&
+        ch_high_word(p + CH_HIGH_MOS_OWNER_OFFSET) != CH_HIGH_MOS_OWNER_MAGIC)
+        return CH_HIGH_LAUNCHER;
     p = read(context, CH_HIGH_MOS_TABLE_OFFSET, CH_HIGH_SECTOR);
     if (!p) return CH_HIGH_UNKNOWN;
     if (ch_high_is_mos(p)) return CH_HIGH_MOS;
