@@ -1,0 +1,53 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "pico-launcher",
+  "name": "pico-launcher",
+  "category": "os",
+  "authors": ["DnCraptor", "xrip"],
+  "psram": "none",
+  "text": {
+    "en": {
+      "excerpt": "Keeps your firmwares on the SD card: choose a .uf2 file on the screen and the launcher writes it to flash and starts it, no computer needed.",
+      "summary": "A firmware launcher for the Raspberry Pi Pico and Pico 2 boards. Copy your .uf2 files to the SD card and choose one in the file browser: the launcher writes it to flash and starts it. It stays at the top of the flash, so you can come back and choose another one: hold Select on the gamepad or F11 on the keyboard at power-on.",
+      "highlights": [
+        "HDMI, VGA, a TV or a TFT display, depending on the board and the file.",
+        "A file browser with folders, a text viewer and a text editor.",
+        "PS/2 keyboard; USB keyboards in the HID builds.",
+        "NES and SNES gamepads, joysticks on I2C; USB gamepads in the HID builds.",
+        "The builds without HID show the SD card to a computer as a USB drive.",
+        "Ctrl+Alt+Del restarts into the launcher."
+      ]
+    },
+    "ru": {
+      "excerpt": "Все прошивки на одной SD-карте: выберите файл .uf2 на экране, лаунчер запишет его во флеш и запустит. Компьютер не нужен.",
+      "summary": "Лаунчер прошивок для плат с Raspberry Pi Pico и Pico 2. Скопируйте файлы .uf2 на SD-карту и выберите нужный в файловом браузере: лаунчер запишет его во флеш и запустит. Сам он остаётся в верхней части флеша, поэтому можно вернуться и выбрать другую прошивку: при включении держите Select на геймпаде или F11 на клавиатуре.",
+      "highlights": [
+        "HDMI, VGA, телевизор или TFT-дисплей, смотря какая плата и какой файл.",
+        "Файловый браузер с папками, просмотр и правка текстовых файлов.",
+        "Клавиатура PS/2, в сборках HID — USB-клавиатуры.",
+        "Геймпады NES и SNES, джойстики на I2C, в сборках HID — USB-геймпады.",
+        "Сборки без HID показывают SD-карту компьютеру как USB-диск.",
+        "Ctrl+Alt+Del перезапускает плату в лаунчер."
+      ]
+    }
+  },
+  "screenshots": ["screens/1.png"],
+  "entries": [
+    {
+      "id": "pico-launcher",
+      "title": "pico-launcher",
+      "description": "Choose a firmware on the SD card: the launcher writes it to flash and starts it. File browser, text viewer and editor.",
+      "controls": "Arrows: select, Enter or Start: flash and run, F1: help. Select or F11 at power-on: launcher.",
+      "cover": "cover.png",
+      "launcher": false
+    }
+  ],
+  "files": [
+    { "match": "*-HID-*", "variant": "USB keyboard and gamepad" },
+    { "match": "*-TV-*", "video": "TV (RGB)" },
+    { "match": "*-TV-SOFT-*", "video": "Composite" },
+    { "match": "*-TFT-ST7789-*", "video": "TFT ST7789" },
+    { "match": "*-TFT-ILI9341-*", "video": "TFT ILI9341" }
+  ]
+}
