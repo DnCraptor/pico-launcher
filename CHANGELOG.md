@@ -1,3 +1,9 @@
+# v5
+
+- The launcher replaces itself: a launcher `.uf2` (v4 or newer, the same chip) chosen in its browser. It asks first and warns: if the update fails, the launcher is gone, and the board is flashed only from outside, by BOOTSEL. The file is read and checked as a whole in RAM before the first write; the installed firmware stays. After a power loss that firmware starts by itself, except in the short moments when the first sector is written
+- The image has the name of its board (from v5 on): a launcher for another board is refused
+- Older launchers (another place in the flash) are still refused, nothing is written
+
 # v4
 
 - RP2040 is supported again: `m1p1`, `m2p1` and `PCp1` start ordinary `.uf2` files

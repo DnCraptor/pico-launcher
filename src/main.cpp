@@ -36,6 +36,11 @@ using ch_services::input;
 
 #ifndef CH_LAUNCHER_COMMON
 #include "uf2_policy.h"
+#include "launcher_update.h"
+#include "hardware/structs/psm.h"
+#if !PICO_RP2040
+#include "boot/picoboot_constants.h"
+#endif
 #include "launcher_handoff_hw.h"
 #include "resident_api.h"
 #include "resident_psram_probe.h"
@@ -351,9 +356,206 @@ static bool __not_in_flash_func(flash_file)(const char pathname[256]) {
 #include "ui/ui_browser_chrome.h"
 
 #ifndef CH_LAUNCHER_COMMON
+/* The running launcher is replaced by the one in the .uf2.
+ *
+ * Everything is read and checked in SRAM before the first write: no SD card,
+ * no second look at the file. Then only the routines in RAM below run, as the
+ * code of this launcher is being erased, and the chip is reset.
+ * A power loss: until its last sector is written, the launcher does not start.
+ * With an application installed, its own first sector is written first and the
+ * application starts by itself; without one, only BOOTSEL is left. */
+struct launcher_update_plan {
+    const uint32_t *own;  // the application's first sector, or nullptr
+    const uint32_t *high; // the new launcher
+    const uint32_t *low;  // the first sector that starts it
+    uint32_t high_offset, high_size;
+};
+
+static bool __no_inline_not_in_flash_func(update_sector)(uint32_t offset, const uint32_t *data) {
+    const volatile uint32_t *const flash = (const volatile uint32_t *)(XIP_BASE + offset);
+    for (int attempt = 0;; ++attempt) {
+        uint32_t i = 0;
+        while (i < FLASH_SECTOR_SIZE / 4u && flash[i] == data[i]) ++i;
+        if (i == FLASH_SECTOR_SIZE / 4u) return true;
+        if (attempt == 3) return false;
+        flash_range_erase(offset, FLASH_SECTOR_SIZE);
+        flash_range_program(offset, (const uint8_t *)data, FLASH_SECTOR_SIZE);
+    }
+}
+
+static void __no_inline_not_in_flash_func(write_launcher)(const launcher_update_plan *plan) {
+#if PICO_RP2040
+    const auto recovery = (rom_reset_usb_boot_fn)rom_func_lookup_inline(ROM_FUNC_RESET_USB_BOOT);
+#else
+    const auto recovery = (rom_reboot_fn)rom_func_lookup_inline(ROM_FUNC_REBOOT);
+#endif
+    bool ok = !plan->own || update_sector(0, plan->own);
+    for (uint32_t n = 0; ok && n < plan->high_size; n += FLASH_SECTOR_SIZE)
+        ok = update_sector(plan->high_offset + n, plan->high + n / 4u);
+    if (ok) ok = update_sector(0, plan->low);
+    if (ok) {
+        // As Ctrl+Alt+Del: the new launcher starts with its browser
+        *(volatile uint32_t *)(mailbox_end - 8) = 0;
+        *(volatile uint32_t *)(mailbox_end - 4) = 0x17F00FFF;
+        __dmb();
+        hw_set_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_TRIGGER_BITS);
+    } else {
+#if PICO_RP2040
+        recovery(0, 0);
+#else
+        recovery(REBOOT2_FLAG_REBOOT_TYPE_BOOTSEL | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS, 10, 0, 0);
+#endif
+    }
+    while (true) tight_loop_contents();
+}
+
+static bool confirm_wait();
+
+static bool confirm_launcher_update(const char *pathname) {
+    const char *name = strrchr(pathname, '\\');
+    const char *const slash = strrchr(name ? name : pathname, '/');
+    if (slash) name = slash;
+    // 40 columns on TV-SOFT
+    const char *const lines[] = {
+        name ? name + 1 : pathname,
+        "",
+        "Do not turn the power off. The screen",
+        "goes dark for some seconds.",
+        "",
+        "WARNING: if it fails, the launcher is",
+        "gone; then flash the board only from",
+        "outside: from a PC, by BOOTSEL.",
+        "",
+        "Enter/START = Yes  Esc/SELECT = No"
+    };
+    constexpr uint32_t count = sizeof(lines) / sizeof(lines[0]);
+    const uint32_t width = TEXTMODE_COLS < 44u ? TEXTMODE_COLS : 44u, height = count + 2u;
+    const uint32_t x = (TEXTMODE_COLS - width) / 2u, y = (TEXTMODE_ROWS - height) / 2u;
+    ui_input_flush();
+    input = 0;
+    ui_draw_box("Replace the launcher?", x, y, width, height);
+    for (uint32_t i = 0; i < count; ++i) {
+        char line[43]; // the file name may be longer than the box
+        snprintf(line, sizeof(line), "%.*s", (int)(width - 2u), lines[i]);
+        draw_text(line, x + 1u, y + 1u + i, i >= 5u && i <= 7u ? 12 : 15, 1);
+    }
+    return confirm_wait();
+}
+
+enum class update_result { not_a_launcher, declined, refused };
+
+// Does not return if the launcher is replaced
+static update_result launcher_update(const char *pathname) {
+#if PICO_RP2040
+    constexpr bool rp2040 = true;
+#else
+    constexpr bool rp2040 = false;
+#endif
+    static const char mark[] = CH_UPDATE_BOARD_MARK CH_LAUNCHER_BOARD;
+    struct input_file { FIL file; UF2_Block_t block; }; // not on the small stack
+    const std::unique_ptr<input_file> in(new (std::nothrow) input_file);
+    if (!in) return update_result::not_a_launcher;
+    FIL &file = in->file;
+    UF2_Block_t &block = in->block;
+    if (f_open(&file, pathname, FA_READ) != FR_OK) return update_result::not_a_launcher;
+    const auto blocks = f_size(&file) / sizeof(UF2_Block_t);
+    if (f_size(&file) % sizeof(UF2_Block_t) || !blocks) {
+        f_close(&file);
+        return update_result::not_a_launcher;
+    }
+
+    // First only the addresses: an ordinary firmware is left at its second sector
+    uf2_stream_state stream;
+    bool launcher = true, high = false;
+    const auto next = [&]() {
+        for (;;) {
+            UINT count = 0;
+            if (f_read(&file, &block, sizeof(block), &count) != FR_OK || (count && count != sizeof(block)))
+                return -1;
+            if (!count) return stream.complete() ? 0 : -1;
+            if (block.magicStart0 != 0x0a324655u || block.magicStart1 != 0x9e5d5157u ||
+                block.magicEnd != 0x0ab16f30u)
+                return -1;
+            if (uf2_policy::is_absolute_workaround(block.targetAddr, block.flags, block.fileSize, app_family))
+                continue;
+            return (block.flags & uf2_policy::family_present) && block.fileSize == app_family &&
+                   !(block.flags & uf2_policy::not_main_flash) && block.payloadSize == 256u &&
+                   stream.accept(block) ? 1 : -1;
+        }
+    };
+    int got;
+    while (launcher && (got = next()) != 0) {
+        const uint32_t offset = block.targetAddr - XIP_BASE;
+        launcher = got > 0 && (offset < FLASH_SECTOR_SIZE ||
+                               (offset >= CH_HIGH_ZERO_OFFSET && offset < CH_HIGH_XIP_END));
+        high |= launcher && offset >= CH_HIGH_OFFSET;
+    }
+    if (!launcher || !high || f_lseek(&file, 0) != FR_OK) {
+        f_close(&file);
+        return update_result::not_a_launcher;
+    }
+
+    const auto refuse = [](const char *why) {
+        ui_message_box("Launcher not replaced", why, "Nothing was written", 44, 12, 1);
+        sleep_ms(3000);
+        return update_result::refused;
+    };
+    const uint32_t capacity = (uint32_t(blocks) * CH_UPDATE_PAGE + FLASH_SECTOR_SIZE - 1u) &
+                              ~(FLASH_SECTOR_SIZE - 1u);
+    const auto words = [](uint32_t bytes) { return new (std::nothrow) uint32_t[bytes / 4u]; };
+    std::unique_ptr<uint32_t[]> image(capacity <= CH_UPDATE_HIGH_MAX + 2u * FLASH_SECTOR_SIZE ?
+                                      words(capacity) : nullptr);
+    std::unique_ptr<uint32_t[]> low(words(FLASH_SECTOR_SIZE)), own(words(FLASH_SECTOR_SIZE));
+    if (!image || !low || !own) {
+        f_close(&file);
+        return refuse("Not enough memory for this file");
+    }
+    memset(image.get(), 0xff, capacity);
+    memset(low.get(), 0xff, FLASH_SECTOR_SIZE);
+    ch_update_image_t update = {(uint8_t *)low.get(), (uint8_t *)image.get(),
+                                capacity < CH_UPDATE_HIGH_MAX ? capacity : CH_UPDATE_HIGH_MAX, 0, 0};
+    stream = {};
+    bool valid = true;
+    while (valid && (got = next()) != 0)
+        valid = got > 0 && ch_update_add(&update, block.targetAddr, block.data);
+    f_close(&file);
+    if (!valid || !ch_update_valid(&update, rp2040))
+        return refuse("Not a launcher that can be put here");
+    if (ch_update_board(&update, mark) < 0)
+        return refuse("This launcher is for another board");
+
+    multicore_lockout_start_blocking();
+    uint32_t ints = save_and_disable_interrupts();
+    const uint32_t flash_size = ch_services_flash_capacity_locked();
+    restore_interrupts(ints);
+    multicore_lockout_end_blocking();
+    if (flash_size <= uf2_policy::reserved_size) return refuse("Unknown flash chip");
+
+    if (!confirm_launcher_update(pathname)) return update_result::declined;
+
+    const bool own_start = ch_update_first_sector(&update, (const uint8_t *)XIP_BASE,
+        (const uint8_t *)ZERO_BLOCK_ADDRESS, rp2040, (uint8_t *)own.get());
+    const launcher_update_plan plan = {own_start ? own.get() : nullptr, image.get(), low.get(),
+                                       flash_size - CH_UPDATE_HIGH_MAX, update.high_size};
+    ui_message_box("Launcher", "Writing the new launcher...", "Do not turn the power off", 38, 15, 1);
+    sleep_ms(1000);
+    ch_services_sd_unmount();
+    multicore_lockout_start_blocking();
+    save_and_disable_interrupts();
+    ch_handoff_clear();
+    // What watchdog_reboot() prepares: it must not be called after the erase
+    hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
+    hw_set_bits(&psm_hw->wdsel, PSM_WDSEL_BITS & ~(PSM_WDSEL_ROSC_BITS | PSM_WDSEL_XOSC_BITS));
+    watchdog_hw->scratch[4] = 0;
+    write_launcher(&plan);
+    __unreachable();
+}
+
 bool __not_in_flash_func(load_firmware)(const char pathname[256]) {
     draw_text("[ Loading... ]", 1, 0, 10, 1);
     sleep_ms(500);
+    if (launcher_update(pathname) != update_result::not_a_launcher)
+        return false;
     if (flash_file(pathname)) {
         draw_text("[ UF2 rejected or write failed ]", 1, 0, 12, 1);
         sleep_ms(2500);
@@ -613,10 +815,8 @@ static void browser_help(const ch_browser_callbacks_t *callbacks) {
     }
 }
 
-bool ch_browser_confirm(const char *title, const char *line1, const char *line2) {
-    ui_input_flush();
-    input = 0;
-    ui_message_box(title, line1, line2, 44, 15, 1);
+// Yes / No for a question that is already on the screen
+static bool confirm_wait() {
     // START / A: yes, SELECT / B: no; buttons still held do not count
     constexpr uint32_t pad_yes = DPAD_START | DPAD_A, pad_no = DPAD_SELECT | DPAD_B;
     uint32_t held = nespad_state;
@@ -651,6 +851,13 @@ bool ch_browser_confirm(const char *title, const char *line1, const char *line2)
         }
         sleep_ms(1);
     }
+}
+
+bool ch_browser_confirm(const char *title, const char *line1, const char *line2) {
+    ui_input_flush();
+    input = 0;
+    ui_message_box(title, line1, line2, 44, 15, 1);
+    return confirm_wait();
 }
 
 struct browser_request {

@@ -10,6 +10,20 @@ Additionally, you can:
 - Use F10 or the A button in the launcher to enter SD card-reader mode (not in the `-HID` builds).
 - F1 is the help, F3 views and F4 edits a text file, F8 or Del deletes a file or a directory.
 - Ctrl+Alt+Del restarts into the launcher.
+- Choose the `.uf2` of another launcher (v4 or newer) to replace this one, see below.
+
+# Updating the launcher
+
+Put `<board>-uf2-launcher-<video>[-HID]-v<version>.uf2` on the SD card and choose
+it in the browser. The launcher asks, writes the new one over itself and
+restarts. The installed firmware stays. Another video output is fine if the
+board has it; a launcher for another chip or board is refused (v4 does not name
+its board: check the file name).
+
+**Do not turn the power off meanwhile.** If the update fails, the launcher is
+gone, and the board can be flashed only from outside: hold BOOTSEL, connect it
+to a PC and copy the `.uf2`. Launchers older than v4 are always installed this
+way. An installed firmware usually still starts by itself after a failure.
 
 # USB gamepads
 
@@ -118,7 +132,7 @@ cmake --build build-PCp2 --parallel
 ```
 
 For the RP2040 (`PCp1`) add `-DPICO_PLATFORM=rp2040`.
-Output: `bin/MinSizeRel/PCp2-uf2-launcher-HDMI-HID-v4.uf2`.
+Output: `bin/MinSizeRel/PCp2-uf2-launcher-HDMI-HID-v5.uf2`.
 The launcher recognizes `.uf2` firmware files.
 `PICO_PC` takes precedence over the default `M2` option and cannot be combined with `ZERO2`.
 Only the onboard HDMI/DVI output is supported by this configuration.

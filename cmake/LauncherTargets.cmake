@@ -211,7 +211,8 @@ function(ch_launcher_add_resident target)
         target_compile_definitions(${target} PRIVATE
             CH_PSRAM_CS_A=${psram_cs_a} CH_PSRAM_CS_B=47)
     endif()
-    target_compile_definitions(${target} PRIVATE PICO_FLASH_SIZE_BYTES=16777216 FLASH_SIZE=${CH_FLASH_KIB})
+    target_compile_definitions(${target} PRIVATE PICO_FLASH_SIZE_BYTES=16777216 FLASH_SIZE=${CH_FLASH_KIB}
+        CH_LAUNCHER_BOARD="${CH_PROFILE}")
     if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
         target_compile_options(${target} PRIVATE
             -Wno-error=suggest-attribute=format -Wno-error=cast-qual

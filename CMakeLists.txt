@@ -77,7 +77,7 @@ if (NOT FLASH_SIZE)
 endif()
 
 # The only place of the version: cmake/LauncherTargets.cmake reads this line.
-set(LAUNCHER_VERSION 4)
+set(LAUNCHER_VERSION 5)
 
 # Resolve the legacy standalone options once. The source target builder
 # takes explicit arguments; it does not read or write those options.
